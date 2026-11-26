@@ -625,6 +625,10 @@ effectively GPLv3 if the repo is ever published).
   walks from the opening line via `forward-sexp` — it does **not** assume point
   is inside the body (the bug that made `C-M-e` jump backward; commit `c35221f`).
   Test the editor *commands*, not the hook functions, on nested-`.{}` procs.
+- **Case-sensitive tag lookups:** the mode sets `tags-case-fold-search` to nil
+  buffer-locally, because Jai is case-sensitive. With Emacs's default (follow
+  `case-fold-search`, t), `M-.` on `normalize` in `game-bootstrap` also offered
+  `Basic`'s `NORMALIZE` constant from the project TAGS (2026-11-25).
 - **Not changed:** the detailed imenu generic expression, the `jai-ts-mode` name,
   and the deliberate no-tree-sitter stance. `jails` is now wired, but only behind
   a project's TAGS index (see "Custom LSP Servers").

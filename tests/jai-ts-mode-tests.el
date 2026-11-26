@@ -155,5 +155,35 @@
     (goto-char (point-max))
     (should (progn (end-of-defun) t))))
 
+;; --- Tag lookups are case-sensitive ------------------------------------------
+
+(defun jai-ts-mode-tests--tag-hits (fold)
+  "Look up `normalize' through a TAGS that also has `NORMALIZE'.
+The lookup runs from a `jai-ts-mode' buffer; FOLD, when not `mode', overrides
+the mode's `tags-case-fold-search'.  Returns the matched tag names."
+  (let* ((root (file-name-as-directory (make-temp-file "jai-tags" t)))
+         (tags (expand-file-name "TAGS" root)))
+    (with-temp-file (expand-file-name "a.jai" root)
+      (insert "normalize :: (v: float) -> float { return v; }\nNORMALIZE :: 1;\n"))
+    (let ((default-directory root))
+      (call-process "etags" nil nil nil "--language=none"
+                    "--regex=/^\\([A-Za-z_][A-Za-z_0-9]*\\) ::/\\1/" "-o" tags "a.jai"))
+    (with-temp-buffer
+      (jai-ts-mode)
+      (setq-local tags-table-list (list tags) tags-file-name tags)
+      (unless (eq fold 'mode) (setq-local tags-case-fold-search fold))
+      (mapcar (lambda (x) (string-trim (car (split-string (xref-item-summary x) " ::"))))
+              (xref-backend-definitions 'etags "normalize")))))
+
+(ert-deftest jai-ts-mode-test-tags-case-sensitive ()
+  "`M-.' on `normalize' must not offer `NORMALIZE': Jai is case-sensitive."
+  (skip-unless (executable-find "etags"))
+  (with-temp-buffer
+    (jai-ts-mode)
+    (should (null tags-case-fold-search)))
+  ;; The control proves the fixture: with folding, both tags match.
+  (should (equal (sort (jai-ts-mode-tests--tag-hits t) #'string<) '("NORMALIZE" "normalize")))
+  (should (equal (jai-ts-mode-tests--tag-hits 'mode) '("normalize"))))
+
 (provide 'jai-ts-mode-tests)
 ;;; jai-ts-mode-tests.el ends here

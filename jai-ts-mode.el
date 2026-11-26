@@ -195,6 +195,10 @@ eglot and the jails language server."
   (setq-local syntax-propertize-function #'jai-ts-mode--syntax-propertize-function)
   (setq-local beginning-of-defun-function #'jai-ts-mode--beginning-of-defun
               end-of-defun-function       #'jai-ts-mode--end-of-defun)
+  ;; Jai is case-sensitive, so tag lookups are too.  By default
+  ;; `tags-case-fold-search' follows `case-fold-search' (t), and `M-.' on
+  ;; `normalize' also offered Basic's `NORMALIZE' from the project TAGS.
+  (setq-local tags-case-fold-search nil)
   ;; Basic regex font-lock — good enough given tree-sitter can't help here.
   (setq-local font-lock-defaults
               '((jai-ts-mode--font-lock-keywords) nil nil nil nil))

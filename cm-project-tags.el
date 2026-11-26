@@ -2,8 +2,11 @@
 ;;; Commentary:
 ;; When a project root holds a build-generated `TAGS' file (e.g. a Jai build
 ;; emitting a compiler-precise ETAGS index), load it buffer-locally for code
-;; buffers and prefer it for xref navigation.  Priority: LSP wins where a server
-;; manages the buffer; else a precise etags lookup; else dumb-jump as a fallback.
+;; buffers and use it for xref navigation.  Definitions cascade: the LSP server
+;; first where Eglot manages the buffer, then the precise etags lookup whenever
+;; the server finds nothing or fails, then dumb-jump.  The TAGS fallback is what
+;; makes a partial server safe to attach: jails (Jai) misses whole classes of
+;; symbol that the compiler-generated index finds (2026-11-25).
 ;; The build owns generation; `tags-revert-without-query' (set in init.el) makes
 ;; the in-memory table silently re-read whenever the file is regenerated.
 ;; See docs/plans/2026-06-25-project-tags-design.md.
@@ -25,12 +28,42 @@ subdirectories, matching build tools that emit a single root-level index."
               (tags (expand-file-name "TAGS" root)))
     (and (file-readable-p tags) tags)))
 
-;; --- Cascading xref backend: etags first, dumb-jump fallback -----------------
-;; LSP is handled elsewhere (eglot's own xref backend); this backend only ever
-;; claims a buffer when no server manages it (see `cm/project-tags-xref-backend').
+;; --- Cascading xref backend: LSP, then etags, then dumb-jump -----------------
+;; The cascade claims every buffer with an active project TAGS, Eglot-managed or
+;; not, and asks the server itself (see `cm/project-tags--lsp-xrefs').
+
+(declare-function eglot-server-capable "eglot")
 
 (defvar-local cm/project-tags--active nil
   "Non-nil when this buffer has a project TAGS loaded and the cascade installed.")
+
+(defun cm/project-tags--eglot-xrefs (kind identifier)
+  "Eglot's KIND xrefs (`definitions'/`references') for IDENTIFIER.
+The one place the cascade calls into Eglot; tests stub it, because Eglot's
+internals differ between the built-in and the straight-built package."
+  (if (eq kind 'definitions)
+      (xref-backend-definitions 'eglot identifier)
+    (xref-backend-references 'eglot identifier)))
+
+(defun cm/project-tags--lsp-xrefs (kind identifier)
+  "Ask Eglot's server for KIND xrefs (`definitions'/`references') of IDENTIFIER.
+Returns nil, so the caller falls through to the next tier, unless Eglot manages
+the buffer, the server has the capability, and IDENTIFIER is the symbol at
+point.  Eglot's lookups are positional (they ask about point, whatever the
+identifier says), so a name typed at the prompt goes straight to TAGS.  A server
+error is reported and treated as a miss: a failing server must never cost
+navigation."
+  (when (and (bound-and-true-p eglot--managed-mode)
+             (fboundp 'eglot-server-capable)
+             (eglot-server-capable (if (eq kind 'definitions)
+                                       :definitionProvider
+                                     :referencesProvider))
+             (equal identifier (xref-backend-identifier-at-point 'etags)))
+    (condition-case err
+        (cm/project-tags--eglot-xrefs kind identifier)
+      (error
+       (message "LSP %s failed (%s); falling back" kind (error-message-string err))
+       nil))))
 
 (cl-defmethod xref-backend-identifier-at-point ((_ (eql cm/tags-cascade)))
   (xref-backend-identifier-at-point 'etags))
@@ -39,29 +72,30 @@ subdirectories, matching build tools that emit a single root-level index."
   (xref-backend-identifier-completion-table 'etags))
 
 (cl-defmethod xref-backend-definitions ((_ (eql cm/tags-cascade)) identifier)
-  "Prefer the precise TAGS index; fall back to dumb-jump only on a miss.
+  "The server's answer if it has one, else the precise TAGS index, else dumb-jump.
 `etags' returns nil (not an error) when a symbol is absent, so the `or'
 short-circuits to a direct jump on a hit and to dumb-jump otherwise."
-  (or (xref-backend-definitions 'etags identifier)
+  (or (cm/project-tags--lsp-xrefs 'definitions identifier)
+      (xref-backend-definitions 'etags identifier)
       (progn (require 'dumb-jump)
              (xref-backend-definitions 'dumb-jump identifier))))
 
 (cl-defmethod xref-backend-references ((_ (eql cm/tags-cascade)) identifier)
-  "Delegate references to dumb-jump.
-etags has no references method of its own, so this preserves the exact behavior
-a non-LSP buffer already has today."
-  (require 'dumb-jump)
-  (xref-backend-references 'dumb-jump identifier))
+  "The server's references if it has any, else dumb-jump's.
+etags has no references method of its own, so without a server this is exactly
+the behavior a non-LSP buffer has."
+  (or (cm/project-tags--lsp-xrefs 'references identifier)
+      (progn (require 'dumb-jump)
+             (xref-backend-references 'dumb-jump identifier))))
 
 (cl-defmethod xref-backend-apropos ((_ (eql cm/tags-cascade)) pattern)
   (xref-backend-apropos 'etags pattern))
 
 (defun cm/project-tags-xref-backend ()
-  "Return the cascade backend when a project TAGS is active and no LSP applies.
-Yields to Eglot (LSP wins) by returning nil in eglot-managed buffers."
-  (and cm/project-tags--active
-       (not (bound-and-true-p eglot--managed-mode))
-       'cm/tags-cascade))
+  "Return the cascade backend when a project TAGS is active.
+In an Eglot-managed buffer the cascade asks the server first itself, so it is
+installed ahead of Eglot's own backend rather than yielding to it."
+  (and cm/project-tags--active 'cm/tags-cascade))
 
 ;; --- Activation (intended for `find-file-hook') ------------------------------
 

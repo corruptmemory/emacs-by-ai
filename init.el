@@ -1255,7 +1255,9 @@ content would always pin it at Popper's 1/6-of-the-frame minimum."
 ;;;; -----------------------------------------------------------------------
 ;;;; Xref Integration Policy
 ;;;; -----------------------------------------------------------------------
-;; 1) In eglot-managed buffers, prefer LSP/xref only.
+;; 1) In eglot-managed buffers, prefer LSP/xref only.  Exception: where the
+;;    project root has a TAGS, cm-project-tags.el's cascade asks the server
+;;    first and falls back to TAGS, then dumb-jump, when it finds nothing.
 ;; 2) In non-LSP prog buffers, allow xref-union + dumb-jump fallback.
 ;; 3) In sql-mode, keep custom SQL reference commands on `M-?' / `C-c ? s'.
 ;;    (Those commands are explicit and separate from xref backend plumbing.)
@@ -1271,6 +1273,12 @@ content would always pin it at Popper's 1/6-of-the-frame minimum."
       ;; In LSP-managed buffers, avoid dumb-jump/rg shadowing Eglot xref.
       (and (bound-and-true-p eglot--managed-mode)
            (eq backend-fn #'dumb-jump-xref-activate))))
+
+(defvar cm/jails-program (expand-file-name "~/projects/jails/bin/jails")
+  "The jails binary (Jai LSP), built from ~/projects/jails.
+That build carries a local fix for `G :: #import,dir \"game\"; G.proc' lookups
+and is the one VS Code's Jails extension runs too.  ~/.local/bin/jails is an
+older build without it.")
 
 (use-package eglot
   :straight nil
@@ -1348,12 +1356,14 @@ content would always pin it at Popper's 1/6-of-the-frame minimum."
   ;; (:python (:pythonPath ...)) in a .dir-locals.el.  See CLAUDE.md.
   (add-to-list 'eglot-server-programs
                '((python-ts-mode python-mode) . ("basedpyright-langserver" "--stdio")))
-  ;; jails (Jai LSP) must be built manually from ~/projects/Jails.
-  ;; Uncomment once the binary exists at ~/projects/Jails/bin/jails.
-  ;; (add-to-list 'eglot-server-programs
-  ;;              `((jai-ts-mode) . (,(expand-file-name "~/projects/Jails/bin/jails")
-  ;;                                "-jai_path" ,(expand-file-name "~/jai/jai/")
-  ;;                                "-jai_exe_name" "jai-linux")))
+  ;; Jai -- jails (`cm/jails-program').  Started only by `cm/jai-maybe-eglot'
+  ;; (Jai block), in projects with both a jails.json and a TAGS index: jails
+  ;; misses whole classes of symbol, and cm-project-tags.el falls back to TAGS
+  ;; whenever it does.  -jai_path spares jails finding the compiler through
+  ;; whatever PATH Emacs was started with.  See CLAUDE.md, "Custom LSP Servers".
+  (add-to-list 'eglot-server-programs
+               `((jai-ts-mode) . (,cm/jails-program
+                                  "-jai_path" ,(expand-file-name "~/jai/jai"))))
   ;; Harper — grammar/spell checking for writing modes.
   ;; Requires: sudo pacman -S harper (provides harper-ls)
   (add-to-list 'eglot-server-programs
@@ -2127,8 +2137,22 @@ narrow with truncation save.  Otherwise → error."
 ;;;; Jai.
 ;; jai-ts-mode.el: regex font-lock + syntax table.  Tree-sitter is not used —
 ;; Jai's bracketed/unbracketed control forms exceed tree-sitter's 64K state
-;; limit.  Enable eglot once jails is built (see commented entry above).
+;; limit.
 (load (locate-user-emacs-file "jai-ts-mode") t)
+
+;; jails attaches only where the project opted in with a root jails.json AND has
+;; a TAGS index behind it.  jails misses whole classes of symbol (anything under
+;; a `using' import or a `#if'-gated one), and eglot turns xref-union off in the
+;; buffers it manages, so without the TAGS fallback in cm-project-tags.el a jails
+;; miss would leave M-. with nothing.  game-bootstrap's build writes the TAGS.
+(defun cm/jai-maybe-eglot ()
+  "Start eglot (jails) if this project has a jails.json and a TAGS index."
+  (when-let* (((file-executable-p cm/jails-program))
+              ((fboundp 'cm/project-tags-file))
+              (tags (cm/project-tags-file))
+              ((file-exists-p (expand-file-name "jails.json" (file-name-directory tags)))))
+    (eglot-ensure)))
+(add-hook 'jai-ts-mode-hook #'cm/jai-maybe-eglot)
 
 ;; Teach `compile' to recognize Jai diagnostics so `next-error' can navigate to
 ;; them.  Jai writes `file:line,column:' with a COMMA between line and column;

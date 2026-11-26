@@ -41,7 +41,7 @@ The file is organized in this order:
 14. **Language configs** — Go (format-on-save, gotest, dape/Delve wrappers with auto-breakpoint), SQL (xref helpers, completion), docker, pdf-tools, compile-mode tweaks (ANSI color + Jai `line,column` error navigation — see below), then all other languages
 15. **AI writing assistant** — `cm/ai-*` exchange protocol for Claude Code integration (`C-c a` prefix), shared via `~/.emacs-ai/`, interactive `*ai-suggestions*` review buffer (`C-c a S`)
 16. **Multi-root project search** — `cm-project-roots.el` (loaded after the consult-eglot block): opt-in `C-c w` commands spanning dirs listed in a `.project-roots` file; LSP-first jump/refs, rg-based search/find-file; see below
-17. **Project TAGS auto-loading** — `cm-project-tags.el` (loaded after the multi-root block): on `find-file`, if the project root holds a `TAGS` file, load it buffer-locally and install the `cm/tags-cascade` xref backend (etags → dumb-jump fallback; yields to Eglot). See below.
+17. **Project TAGS auto-loading** — `cm-project-tags.el` (loaded after the multi-root block): on `find-file`, if the project root holds a `TAGS` file, load it buffer-locally and install the `cm/tags-cascade` xref backend (LSP where Eglot manages the buffer → etags → dumb-jump, each only on the previous tier's miss). See below.
 18. **Per-project session persistence** — `cm-project-sessions.el` (loaded after
     the project-TAGS block): `C-x p p` saves the current project's easysession
     session, tears the workspace down, and restores (or creates) the target's —
@@ -212,7 +212,14 @@ native cursor gets).
 
 Non-default eglot server entries are configured for: Odin (`ols`), Zig (`zls`), go-templ (`templ lsp`), GLSL (`glslls`), Fish (`fish-lsp`), Haskell (`haskell-language-server-wrapper`), Ruby/Rails (`ruby-lsp` — Shopify's server; see "Ruby / Rails" below), Python (`basedpyright-langserver`; see "Python" below), Harper (`harper-ls` — grammar/spell checking for org/markdown/text modes).
 
-Jai (`jails`) is **intentionally left unwired**, even though the `jails` binary is now installed (`~/.local/bin/jails`) and a `jails.json` exists in `~/projects/game-bootstrap`. jails is flakey and slow and tends to drop code navigation entirely when it breaks; the preferred setup is graceful degradation over an unreliable LSP — `jai-ts-mode` regex font-lock + `dumb-jump` + the `C-c w` multi-root grep commands (see "Multi-root project search" below), which lands in the "good enough" zone. Do **not** uncomment the `eglot-server-programs` entry or add `jai-ts-mode` to the eglot hook list.
+Jai (`jails`) is wired **behind the project's TAGS index** (2026-11-25). It used to be deliberately unwired: jails is partial and tends to drop code navigation entirely when it breaks, and in an eglot buffer that meant `M-.` had nothing. The fix is to make it unable to cost navigation:
+
+- **Fallback, not replacement.** In a buffer with a project `TAGS`, `cm-project-tags.el`'s cascade asks the server first and falls back to the `TAGS` index, then dumb-jump, whenever the server finds nothing or fails (see "Project TAGS auto-loading"). jails misses whole classes of symbol: in `game-bootstrap`, everything under `Render.`, whose members arrive through `using` imports and a `#if`-gated one. The compiler-generated `TAGS` finds them.
+- **Opt-in per project.** `cm/jai-maybe-eglot` (Jai block of `init.el`) starts eglot only when the project root has **both** a `jails.json` and a `TAGS`. Eglot turns `xref-union` off in the buffers it manages, so a Jai project without the TAGS fallback would lose dumb-jump the moment jails attached. `game-bootstrap` has both (its build writes `TAGS`); `~/jai/jai` and other Jai trees get no server.
+- **Binary.** `cm/jails-program` is `~/projects/jails/bin/jails`, built from `SogoCZE/Jails` with a local fix for `G :: #import,dir "game"; G.proc` lookups (the build VS Code's Jails extension runs too). `~/.local/bin/jails` is an older build without the fix. The entry passes `-jai_path ~/jai/jai` so jails need not find the compiler through Emacs's PATH.
+- **The project side.** `game-bootstrap`'s `jails.json` names `first.jai` as the build root for diagnostics, and its `first.jai` typechecks only when the Jails diagnostics plugin compiles it (it would otherwise build and launch the game on every save).
+
+Live check (batch Emacs, not the running one): load the straight `load-path`, eval `cm/jails-program`, `cm/jai-maybe-eglot` and the eglot entry from `init.el`, visit `game-bootstrap/src/main.jai` and `src/game/draw.jai`, run `post-command-hook` (eglot-ensure connects on the next command), wait for `eglot--managed-mode`, and call `(xref-backend-definitions (xref-find-backend) id)` at point. On 2026-11-25: `G.init_game` (main.jai:29) → LSP `src/game/module.jai:33`; `Render.set_scene` (draw.jai:68) → TAGS `pipelines.generated.jai:170`; a Jai file under `~/jai/jai` got no server.
 
 Slang (`slangd`, shader-slang.org) uses [`K1ngst0m/slang-mode`](https://github.com/K1ngst0m/slang-mode) — a purpose-built major mode (regex font-lock + indent + imenu) plus its `slang-lsp.el`, which auto-registers `slangd` with eglot **only when it is found on `PATH`** (install via AUR `shader-slang-bin`, symlinked into `~/.local/bin`). Two gotchas are baked into the `init.el` block: (1) `slang-lsp-initialize` mutates eglot *globally* — it adds `flymake` to `eglot-stay-out-of` (which would suppress eglot's flymake diagnostics in **every** language), so the config `delq`s it back out; (2) hover needs a recent eglot — `emacs-straight/eglot` 1.23 at commit `3371f2b` shipped a `gfm-extract` markup-render bug (`invalid-function #'gfm-extract`), fixed by `straight-pull-package eglot` (≥ `3c64b09`). The mode's floor works with no LSP; `C-c w r` multi-root grep covers references (which `slangd` can't do yet).
 
@@ -619,7 +626,8 @@ effectively GPLv3 if the repo is ever published).
   is inside the body (the bug that made `C-M-e` jump backward; commit `c35221f`).
   Test the editor *commands*, not the hook functions, on nested-`.{}` procs.
 - **Not changed:** the detailed imenu generic expression, the `jai-ts-mode` name,
-  and the deliberate no-`jails`/no-tree-sitter stance.
+  and the deliberate no-tree-sitter stance. `jails` is now wired, but only behind
+  a project's TAGS index (see "Custom LSP Servers").
 
 Design + plan: `docs/plans/2026-06-29-jai-ts-mode-indentation-{design,plan}.md`.
 ERT suite: `tests/jai-ts-mode-tests.el` (`./tests/run-tests.sh`).
@@ -817,18 +825,26 @@ tables also?" (or misses the lookup).
 
 | In a buffer where… | Backend used |
 |---|---|
-| Eglot manages it | LSP alone (the cascade returns nil) |
-| no LSP, project root has `TAGS` | **etags → dumb-jump fallback** |
+| project root has `TAGS`, Eglot manages it | **LSP → etags → dumb-jump** (each tier only when the one before finds nothing) |
+| project root has `TAGS`, no LSP | **etags → dumb-jump fallback** |
+| Eglot manages it, no `TAGS` | LSP alone (Eglot's own backend) |
 | neither | dumb-jump via `xref-union` (unchanged) |
 
 The cascade is added to `xref-backend-functions` at depth `-100` (above
-`xref-union-hook-depth`'s `-95`), so `run-hook-with-args-until-success` selects
-it first and `xref-union` never absorbs it. `definitions` tries `etags` (which
-returns nil — not an error — on a miss) and only then `dumb-jump`, so a TAGS hit
-is a **direct jump** while misses still fall back. `references` delegates
-straight to `dumb-jump` (etags has no references method), preserving the exact
-non-LSP `M-?` behavior. `identifier-at-point`, completion, and `apropos`
-delegate to `etags`.
+`xref-union-hook-depth`'s `-95` and Eglot's own backend at `0`), so
+`run-hook-with-args-until-success` selects it first and `xref-union` never absorbs
+it. `definitions` asks the server first when Eglot manages the buffer (the LSP
+tier, `cm/project-tags--lsp-xrefs`), then `etags` (which returns nil — not an
+error — on a miss), then `dumb-jump`, so a hit is a **direct jump** while misses
+still fall back. The LSP tier is skipped unless the identifier is the symbol at
+point, because Eglot's lookups are positional (a name typed at the prompt goes
+straight to TAGS), and a server error is reported and treated as a miss.
+`references` asks the server, else `dumb-jump` (etags has no references method).
+`identifier-at-point` (the real name, where Eglot's own is a placeholder or a
+symbol), completion, and `apropos` delegate to `etags`. The cascade's one call
+into Eglot, `cm/project-tags--eglot-xrefs`, is what the ERT tests stub: the
+straight-built Eglot this config loads and the built-in one differ in exactly
+these internals.
 
 **Reload on regenerate:** `tags-revert-without-query` is `t` (set in `init.el`),
 so etags silently re-reads the table whenever its on-disk modtime changes — the
@@ -848,10 +864,11 @@ bit `game-bootstrap`'s `modules/ctags` until it was taught to emit the indented
 line prefix.
 
 **The driving case is Jai** (`~/projects/game-bootstrap`), whose `first.jai`
-emits a compiler-precise ETAGS index every successful build and which has no
-wired LSP — but the feature is generic: a `TAGS` file at a project root is taken
-as the signal that good tooling produced it. Where an LSP exists, the cascade
-yields and LSP wins, so "generic" costs nothing. Tests: ERT suite under `tests/`
+emits a compiler-precise ETAGS index every successful build, and whose LSP
+(jails) is partial — but the feature is generic: a `TAGS` file at a project root
+is taken as the signal that good tooling produced it. Where an LSP exists it
+answers first, and TAGS only fills its misses, so "generic" costs nothing.
+Tests: ERT suite under `tests/`
 (`./tests/run-tests.sh`). Design + plan:
 `docs/plans/2026-06-25-project-tags-design.md` and `…-plan.md`.
 

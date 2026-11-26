@@ -1012,7 +1012,7 @@ non-bar (block / end-of-line) style untouched."
 
 ;;;; Dictionary — offline word lookup against the local dictd.
 ;;; dictd runs as an OpenRC service bound to 127.0.0.1 (dotfiles
-;;; etc/init.d/dictd); see CLAUDE.md "Dictionary lookup".  M-# looks up the
+;;; etc/init.d/dictd); see docs/agent-guide/prose-tools.md.  M-# looks up the
 ;;; region or the word at point, C-u M-# prompts.  In *Dictionary*, `m'
 ;;; matches near-miss spellings and `D' restricts lookups to one database.
 (defun cm/dictionary-dwim (arg)
@@ -1345,7 +1345,7 @@ older build without it.")
   ;; solargraph fallback), but it `completing-read'-prompts when BOTH are on
   ;; PATH; this explicit, prepended entry forces ruby-lsp deterministically.
   ;; ruby-lsp bootstraps a per-project "composed bundle" and auto-loads the
-  ;; ruby-lsp-rails addon when that gem is in the app's Gemfile.  See CLAUDE.md.
+  ;; ruby-lsp-rails addon when that gem is in the app's Gemfile.  See docs/agent-guide/ruby.md.
   (add-to-list 'eglot-server-programs
                '((ruby-ts-mode ruby-mode) . ("ruby-lsp")))
   ;; Python -- basedpyright (install once: uv tool install basedpyright).
@@ -1353,14 +1353,14 @@ older build without it.")
   ;; (rass, pylsp, basedpyright, pyright, pyrefly, ty, ...) that prompts when
   ;; more than one is on PATH; this explicit entry forces basedpyright.  Each
   ;; project points it at its venv through `eglot-workspace-configuration'
-  ;; (:python (:pythonPath ...)) in a .dir-locals.el.  See CLAUDE.md.
+  ;; (:python (:pythonPath ...)) in a .dir-locals.el.  See docs/agent-guide/python.md.
   (add-to-list 'eglot-server-programs
                '((python-ts-mode python-mode) . ("basedpyright-langserver" "--stdio")))
   ;; Jai -- jails (`cm/jails-program').  Started only by `cm/jai-maybe-eglot'
   ;; (Jai block), in projects with both a jails.json and a TAGS index: jails
   ;; misses whole classes of symbol, and cm-project-tags.el falls back to TAGS
   ;; whenever it does.  -jai_path spares jails finding the compiler through
-  ;; whatever PATH Emacs was started with.  See CLAUDE.md, "Custom LSP Servers".
+  ;; whatever PATH Emacs was started with.  See docs/agent-guide/lsp-and-completion.md.
   (add-to-list 'eglot-server-programs
                `((jai-ts-mode) . (,cm/jails-program
                                   "-jai_path" ,(expand-file-name "~/jai/jai"))))
@@ -1934,7 +1934,7 @@ With prefix argument REFRESH, rebuild completion cache first."
 
 ;;;; Python.
 ;; python-ts-mode is built-in; the LSP is basedpyright, wired in the eglot
-;; block.  Per-project venvs are mapped in .dir-locals.el (see CLAUDE.md).
+;; block.  Per-project venvs are mapped in .dir-locals.el (see docs/agent-guide/python.md).
 
 ;;;; Bash.
 ;; bash-ts-mode is built-in; bash-language-server is eglot's default.
@@ -2017,7 +2017,7 @@ With prefix argument REFRESH, rebuild completion cache first."
 ;; `org-edit-special' (org) — both open an isolated buffer in the language
 ;; mode.  In those popups we enable `visual-line-mode' for soft wrapping.
 ;;
-;; Keybindings (intentional asymmetry — see CLAUDE.md):
+;; Keybindings (intentional asymmetry — see docs/agent-guide/editing.md):
 ;;   markdown/gfm  C-c '   → dispatch: code-block → popup; table → narrow
 ;;   markdown/gfm  C-c "   → narrow current table (force, even on code)
 ;;   org           C-c '   → unchanged (`org-edit-special'; formula editor)
@@ -2770,7 +2770,7 @@ Call this interactively with \\[cm/ai-show-suggestions] or remotely via:
 ;;   (cm/ai-nearby-lines nil)        → text package
 ;;   (cm/ai-nearby-lines nil N)      → text package
 ;;   (cm/ai-show-suggestions)        → display *ai-suggestions* from suggestions.json
-;;   (cm/ai-apply-edit TARGET TICK EDIT REVIEW) → apply an edit (see cm-ai-bridge.el / CLAUDE.md)
+;;   (cm/ai-apply-edit TARGET TICK EDIT REVIEW) → apply an edit (see cm-ai-bridge.el / docs/agent-guide/ai-bridge.md)
 
 
 ;;; init.el ends here

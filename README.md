@@ -22,16 +22,21 @@ On first launch, `straight.el` bootstraps itself and installs all packages. Tree
 
 ## Structure
 
-| File                | Purpose                                                                 |
-|---------------------|-------------------------------------------------------------------------|
-| `early-init.el`     | GC tuning, UI suppression, native-comp settings — runs before `init.el` |
-| `init.el`           | Everything else: packages, keybindings, language configs                |
-| `themes/`           | Custom color themes (Dracula Pro Blade, Dracula Pro Pro, Naysayer)      |
-| `snippets/`         | User-defined yasnippet/tempel snippets                                  |
-| `vendor/`           | Vendored upstream assets (currently: `github-markdown.css` for preview) |
-| `local-settings.el` | Machine-specific overrides (git-ignored)                                |
-| `custom.el`         | Emacs customize output (git-ignored)                                    |
-| `scripts/emacs-send`| Send files/commands to a running Emacs (`--install` to symlink)         |
+| File                 | Purpose                                                                                                        |
+|----------------------|----------------------------------------------------------------------------------------------------------------|
+| `early-init.el`      | GC tuning, UI suppression, native-comp settings — runs before `init.el`                                        |
+| `init.el`            | Everything else: packages, keybindings, language configs                                                       |
+| `cm-*.el`            | Sibling libraries: AI bridge, instance registry, herdr bind, multi-root search, project TAGS, project sessions |
+| `jai-ts-mode.el`     | Jai major mode (regex font-lock, `js-indent-line` indentation; no tree-sitter)                                 |
+| `tests/`             | ERT suites; run `./tests/run-tests.sh`                                                                         |
+| `docs/`              | `agent-guide/` (per-subsystem write-ups `CLAUDE.md` routes to), `plans/` (designs and plans), migration notes  |
+| `CLAUDE.md`          | Claude Code instructions: overview, conventions, and the routing table to `docs/agent-guide/`                  |
+| `themes/`            | Custom color themes (Dracula Pro Blade, Dracula Pro Pro, Naysayer)                                             |
+| `snippets/`          | User-defined yasnippet/tempel snippets                                                                         |
+| `vendor/`            | Vendored upstream assets (currently: `github-markdown.css` for preview)                                        |
+| `local-settings.el`  | Machine-specific overrides (git-ignored)                                                                       |
+| `custom.el`          | Emacs customize output (git-ignored)                                                                           |
+| `scripts/emacs-send` | Send files/commands to a running Emacs (`--install` to symlink)                                                |
 
 ## Package management
 
@@ -43,7 +48,7 @@ Vertico + Orderless + Consult + Marginalia + Embark in the minibuffer. In-buffer
 
 ## LSP
 
-Eglot (built-in) with eglot-booster for performance and autoreconnect on server crashes. Hooks are wired for 20+ language modes. Custom LSP server entries for Odin (`ols`), Zig (`zls`), go-templ, GLSL, Fish, Haskell, Slang (`slangd`, via `slang-mode`), and Harper (grammar/spell checking for writing modes). Jai (`jails`) is intentionally **not** wired — see CLAUDE.md for rationale. xref-union combines Eglot's xref backend with dumb-jump as a fallback in non-LSP buffers.
+Eglot (built-in) with eglot-booster for performance and autoreconnect on server crashes. Hooks are wired for 20+ language modes. Custom LSP server entries for Odin (`ols`), Zig (`zls`), go-templ, GLSL, Fish, Haskell, Ruby (`ruby-lsp`), Python (`basedpyright`), Slang (`slangd`, via `slang-mode`), and Harper (grammar/spell checking for writing modes). Jai (`jails`) starts only in a project whose root has both a `jails.json` and a `TAGS` index. There it answers first, and `TAGS` and then dumb-jump fill its misses, so a broken jails never costs navigation. See `docs/agent-guide/lsp-and-completion.md`. xref-union combines Eglot's xref backend with dumb-jump as a fallback in non-LSP buffers.
 
 ## Debugging
 
@@ -65,13 +70,13 @@ Chunk-based word motion and deletion (`cm/move-right`, `cm/move-left`, `cm/backw
 
 ## Function keys
 
-| Key | Action |
-|-----|--------|
-| `<f2>` | `browse-url` |
-| `<f3>` / `S-<f3>` / `<f4>` | Start / stop / play keyboard macro |
-| `<f5>` | `project-compile` |
-| `<f9>` / `<f10>` | Next / previous error |
-| `<f12>` | Organize imports + format buffer (eglot) |
+| Key                        | Action                                   |
+|----------------------------|------------------------------------------|
+| `<f2>`                     | `browse-url`                             |
+| `<f3>` / `S-<f3>` / `<f4>` | Start / stop / play keyboard macro       |
+| `<f5>`                     | `project-compile`                        |
+| `<f9>` / `<f10>`           | Next / previous error                    |
+| `<f12>`                    | Organize imports + format buffer (eglot) |
 
 ## Compilation
 
@@ -103,15 +108,17 @@ ERT suite: `tests/jai-ts-mode-tests.el`. Design + plan under
 
 If a project root holds a build-generated `TAGS` index, it is loaded
 automatically (buffer-locally) for code buffers, and navigation prefers it:
-`M-.` uses LSP where a server manages the buffer, otherwise the precise `TAGS`
-index (a direct jump), falling back to dumb-jump only when `TAGS` has no match.
+`M-.` asks the LSP first where a server manages the buffer, then the precise
+`TAGS` index (a direct jump), then dumb-jump, each tier only when the one before
+finds nothing.
 The table silently reloads after each rebuild (`tags-revert-without-query`), so a
 build that regenerates `TAGS` is picked up on the next lookup. Generic across
 projects; implemented in `cm-project-tags.el` (ERT tests under `tests/`). The
-driving case is Jai, whose build emits a compiler-precise index and which has no
-stable LSP. Jump precision depends on the generator writing standard etags
+driving case is Jai, whose build emits a compiler-precise index and whose LSP
+(jails) is partial. Jump precision depends on the generator writing standard etags
 def-text (the indented line prefix); one that stores only the bare identifier
-relocates top-level symbols but not indented ones — see CLAUDE.md for details.
+relocates top-level symbols but not indented ones — see
+`docs/agent-guide/project-tooling.md` for details.
 
 ## Project sessions
 
@@ -126,9 +133,9 @@ commands are untouched.
 
 Scratch buffers come in two tiers:
 
-| Key | Action |
-|-----|--------|
-| `C-c N` | New per-project scratch buffer (`*scratch:<proj>:N*`), instant |
+| Key         | Action                                                             |
+|-------------|--------------------------------------------------------------------|
+| `C-c N`     | New per-project scratch buffer (`*scratch:<proj>:N*`), instant     |
 | `C-u C-c N` | New/visit a global stash buffer (`*stash:<name>*`), always present |
 
 Implemented in `cm-project-sessions.el`; ERT tests under `tests/`. Design + plan
@@ -146,25 +153,25 @@ Custom xref-based cross-project reference search for SQL identifiers:
 
 File-based exchange protocol for side-by-side use with Claude Code (or any AI tool). Content and context are shared via `~/.emacs-ai/`.
 
-| Key | Action |
-|-----|--------|
+| Key       | Action                                               |
+|-----------|------------------------------------------------------|
 | `C-c a s` | Share buffer, region, or org subtree (`C-u`) with AI |
-| `C-c a a` | Accept/apply AI suggestion at point or region |
-| `C-c a d` | Diff current text against AI suggestion |
+| `C-c a a` | Accept/apply AI suggestion at point or region        |
+| `C-c a d` | Diff current text against AI suggestion              |
 
 Claude Code can also query Emacs state directly via `emacsclient -s <server> -e`:
 
-| Function | Returns |
-|----------|---------|
-| `(cm/ai-current-context)` | JSON: file, mode, line, column, region, org path |
-| `(cm/ai-visible-buffers)` | JSON array of all visible buffers across frames |
-| `(cm/ai-get-content)` | Snapshots focused buffer to `~/.emacs-ai/`, returns context JSON |
-| `(cm/ai-get-content "name")` | Snapshots a specific buffer by name |
-| `(cm/ai-paragraph-at-point)` | Paragraph text at point |
-| `(cm/ai-line-at-point)` | Current line text |
-| `(cm/ai-region-or-paragraph)` | JSON: region if active, else paragraph at point |
-| `(cm/ai-org-subtree-at-point)` | Org subtree at point (nil outside org-mode) |
-| `(cm/ai-nearby-lines)` | ±5 lines around point with arrow marker |
+| Function                       | Returns                                                          |
+|--------------------------------|------------------------------------------------------------------|
+| `(cm/ai-current-context)`      | JSON: file, mode, line, column, region, org path                 |
+| `(cm/ai-visible-buffers)`      | JSON array of all visible buffers across frames                  |
+| `(cm/ai-get-content)`          | Snapshots focused buffer to `~/.emacs-ai/`, returns context JSON |
+| `(cm/ai-get-content "name")`   | Snapshots a specific buffer by name                              |
+| `(cm/ai-paragraph-at-point)`   | Paragraph text at point                                          |
+| `(cm/ai-line-at-point)`        | Current line text                                                |
+| `(cm/ai-region-or-paragraph)`  | JSON: region if active, else paragraph at point                  |
+| `(cm/ai-org-subtree-at-point)` | Org subtree at point (nil outside org-mode)                      |
+| `(cm/ai-nearby-lines)`         | ±5 lines around point with arrow marker                          |
 
 For saved files, Claude Code can edit directly — `global-auto-revert-mode` picks up changes.
 
@@ -172,14 +179,14 @@ For saved files, Claude Code can edit directly — `global-auto-revert-mode` pic
 
 Opt-in commands that run search and navigation across directories listed in a `.project-roots` file at the primary project root — like Sublime Text / Zed's *Add Folder to Project*. The primary root is implicit; list extra directories one per line (`#` comments and `~`/relative paths allowed). Jump-to-definition and references prefer Eglot when a language server is available and fall back to a multi-root grep/dumb-jump search; plain search and find-file are always ripgrep-based. Existing single-root commands (`M-.`, `C-c s`, …) are untouched.
 
-| Key | Action |
-|-----|--------|
-| `C-c w s` | Search (ripgrep) across all roots |
-| `C-c w r` | Find references across all roots (LSP-first) |
-| `C-c w f` | Find file by name across all roots |
-| `C-c w j` | Jump to definition across all roots (LSP-first) |
+| Key       | Action                                                    |
+|-----------|-----------------------------------------------------------|
+| `C-c w s` | Search (ripgrep) across all roots                         |
+| `C-c w r` | Find references across all roots (LSP-first)              |
+| `C-c w f` | Find file by name across all roots                        |
+| `C-c w j` | Jump to definition across all roots (LSP-first)           |
 | `C-c w a` | Add a folder to the project (appends to `.project-roots`) |
-| `C-c w e` | Edit `.project-roots` |
+| `C-c w e` | Edit `.project-roots`                                     |
 
 `C-u` before `j`/`r` forces the grep/dumb-jump fallback (skips Eglot). Implemented in `cm-project-roots.el`; ERT tests under `tests/` (`./tests/run-tests.sh`).
 
@@ -187,10 +194,10 @@ Opt-in commands that run search and navigation across directories listed in a `.
 
 Context-aware "edit this construct in isolation" for markdown and org buffers:
 
-| Mode         | `C-c '`                                                                       | `C-c "`                       |
-|--------------|-------------------------------------------------------------------------------|-------------------------------|
-| markdown/gfm | code block → upstream popup in language mode; table → narrow with truncation save; else error | same as `C-c '` on a table   |
-| org          | unchanged (`org-edit-special`: src popup, formula editor on tables, latex env, …) | narrow current table with truncation save |
+| Mode         | `C-c '`                                                                                       | `C-c "`                                   |
+|--------------|-----------------------------------------------------------------------------------------------|-------------------------------------------|
+| markdown/gfm | code block → upstream popup in language mode; table → narrow with truncation save; else error | same as `C-c '` on a table                |
+| org          | unchanged (`org-edit-special`: src popup, formula editor on tables, latex env, …)             | narrow current table with truncation save |
 
 When narrowed to a table, `visual-line-mode` is turned off and `truncate-lines` is forced on so columns stay aligned and wide tables become horizontally-scrollable. Hit the same keybind again to widen — prior display settings are restored exactly. Code-block popups get `visual-line-mode` enabled inside so long lines wrap softly. Both built on upstream `markdown-edit-code-block` / `org-edit-src-code` for the popups; tables are an in-place `narrow-to-region`.
 
@@ -233,25 +240,25 @@ Run `M-x all-the-icons-install-fonts` once after first install for icon support.
 
 ## External tool dependencies
 
-| Tool                              | Used by                                           |
-|-----------------------------------|---------------------------------------------------|
-| `ripgrep` (`rg`)                  | consult-ripgrep, deadgrep, dumb-jump              |
-| `emacs-lsp-booster`              | eglot-booster (`cargo install emacs-lsp-booster`) |
-| `gopls`                           | Go LSP                                            |
-| `rust-analyzer`                   | Rust LSP                                          |
-| `clangd`                          | C/C++ LSP                                         |
-| `cmake-language-server`           | CMake LSP (optional; highlighting is tree-sitter) |
-| `pyright`                         | Python LSP                                        |
-| `typescript-language-server`      | JS/TS LSP                                         |
-| `dlv` (Delve)                     | Go debugging via Dape                             |
-| `ols`                             | Odin LSP                                          |
-| `zls`                             | Zig LSP                                           |
-| `slangd`                          | Slang shader LSP (AUR `shader-slang-bin`)         |
-| `haskell-language-server-wrapper` | Haskell LSP                                       |
-| `bash-language-server`            | Bash LSP                                          |
-| `fish-lsp`                        | Fish LSP                                          |
-| `aspell` or `hunspell`            | flyspell spell checking                           |
-| `cmark-gfm`                       | Markdown preview (`pacman -S cmark-gfm` on Arch)  |
-| `poppler` (dev libs)              | pdf-tools `epdfinfo` build (first use)            |
-| `docker`                          | docker.el container/image management              |
+| Tool                              | Used by                                                       |
+|-----------------------------------|---------------------------------------------------------------|
+| `ripgrep` (`rg`)                  | consult-ripgrep, deadgrep, dumb-jump                          |
+| `emacs-lsp-booster`               | eglot-booster (`cargo install emacs-lsp-booster`)             |
+| `gopls`                           | Go LSP                                                        |
+| `rust-analyzer`                   | Rust LSP                                                      |
+| `clangd`                          | C/C++ LSP                                                     |
+| `cmake-language-server`           | CMake LSP (optional; highlighting is tree-sitter)             |
+| `pyright`                         | Python LSP                                                    |
+| `typescript-language-server`      | JS/TS LSP                                                     |
+| `dlv` (Delve)                     | Go debugging via Dape                                         |
+| `ols`                             | Odin LSP                                                      |
+| `zls`                             | Zig LSP                                                       |
+| `slangd`                          | Slang shader LSP (AUR `shader-slang-bin`)                     |
+| `haskell-language-server-wrapper` | Haskell LSP                                                   |
+| `bash-language-server`            | Bash LSP                                                      |
+| `fish-lsp`                        | Fish LSP                                                      |
+| `aspell` or `hunspell`            | flyspell spell checking                                       |
+| `cmark-gfm`                       | Markdown preview (`pacman -S cmark-gfm` on Arch)              |
+| `poppler` (dev libs)              | pdf-tools `epdfinfo` build (first use)                        |
+| `docker`                          | docker.el container/image management                          |
 | `harper-ls`                       | Grammar/spell checking for writing modes (`pacman -S harper`) |

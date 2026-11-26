@@ -14,7 +14,7 @@ originSessionId: 60b1edb1-49f2-400b-b26c-0b08b6249242
 > the *method* (check `pacman -Qi tree-sitter`, downgrade + rebuild grammars)
 > is still the playbook if a future tree-sitter/Emacs pairing regresses. The
 > grammar-rebuild command here is also stale — the config retired `treesit-auto`
-> on Emacs 31; see the current recipe in CLAUDE.md → "Tree-Sitter and Arch Linux".
+> on Emacs 31; see the current recipe in docs/agent-guide/modes-and-tree-sitter.md → "Tree-Sitter and Arch Linux".
 
 ## Problem: tree-sitter 0.26 breaks ALL tree-sitter modes in Emacs 30.2
 

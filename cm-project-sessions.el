@@ -228,7 +228,7 @@ pure serialization function."
 ;; --- olivetti footprint repair (session-restore desync) --------------------
 ;;
 ;; `olivetti-mode' produces its effect entirely as WINDOW state — window
-;; margins and the fringe layout (see the "Olivetti" section in CLAUDE.md).
+;; margins and the fringe layout (see docs/agent-guide/fonts-and-olivetti.md).
 ;; easysession persists the workspace via `frameset-save' -> `window-state-get',
 ;; which faithfully captures those margins/fringes; but `olivetti-mode' is a
 ;; buffer-local minor mode that nothing re-enables on restore (it is

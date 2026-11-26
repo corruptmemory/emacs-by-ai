@@ -65,7 +65,8 @@ Writes `in.el' (in-tags-fn), `only.el' (only-grep-fn), `use.el', and a
 ;; The server is stubbed at `cm/project-tags--eglot-xrefs', the cascade's one
 ;; call into Eglot, so these tests hold for both the built-in and the
 ;; straight-built Eglot (their internals differ).  The live check against a real
-;; server is in CLAUDE.md.  Point sits on `in-tags-fn' in use.el, which TAGS also
+;; server is in docs/agent-guide/lsp-and-completion.md.  Point sits on
+;; `in-tags-fn' in use.el, which TAGS also
 ;; indexes, so a result's location type tells which tier answered: the stub
 ;; returns a buffer location, etags an `xref-etags-location'.
 

@@ -230,6 +230,8 @@ Managed via [`fontaine`](https://github.com/protesilaos/fontaine) — named pres
 
 Prose modes (markdown, gfm, org, text, Info, help/helpful, eww) get [`mixed-pitch-mode`](https://gitlab.com/jabranham/mixed-pitch) automatically — it remaps the buffer's default to the variable-pitch face while leaving faces on `mixed-pitch-fixed-pitch-faces` alone. Result: prose flows in Inter; inline code and fenced blocks stay in TX-02. Both `org-table` and `markdown-table-face` are remapped explicitly so tables keep character-grid alignment (neither face inherits `fixed-pitch` upstream). Per-buffer toggle: `C-c T p`.
 
+Markdown and org tables are aligned on screen by [`valign`](https://github.com/casouri/valign), which pads cells with pixel-measured display spaces and leaves the file unchanged. A table stored as plain `| a | b |` shows up aligned, wide characters such as ✅ included. It works in GUI frames only.
+
 Heading sizes in markdown and org are scaled by `cm/heading-scale-factor` (1.2× by default) from the theme baseline; theme changes re-capture the baseline so scaling never compounds.
 
 Run `M-x all-the-icons-install-fonts` once after first install for icon support.

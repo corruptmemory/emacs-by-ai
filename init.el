@@ -361,6 +361,20 @@ Workaround for the fontaine/face-cascade race that occasionally leaves
   (add-to-list 'mixed-pitch-fixed-pitch-faces 'org-table)
   (add-to-list 'mixed-pitch-fixed-pitch-faces 'markdown-table-face))
 
+;; valign — tables are aligned on screen, not in the file.  A table can be
+;; stored minimal (`| a | b |'); valign stretches the space before each `|'
+;; with a `(space :align-to PIXELS)' display property, so the columns line
+;; up while the bytes on disk stay unpadded (agents read fewer tokens, diffs
+;; carry no re-padding churn).  Widths are measured in pixels, so wide
+;; chars (✅) and proportional fonts align too.  `gfm-mode' derives from
+;; `markdown-mode', so one hook covers every `.md' buffer.  Limits: GUI
+;; frames only; a table over `valign-max-table-size' (4000 chars) is left
+;; raw; each cell needs one space on each side of its content.  On trial
+;; since 2026-11-26.  To revert, delete this block.
+(use-package valign
+  :hook ((markdown-mode . valign-mode)
+         (org-mode      . valign-mode)))
+
 ;; Auto-wrap prose: `text-mode' is built-in (no use-package block) so hook
 ;; here.  markdown-mode/gfm-mode and org-mode get visual-line-mode via their
 ;; own :hook lists; centralizing text-mode keeps it discoverable next to

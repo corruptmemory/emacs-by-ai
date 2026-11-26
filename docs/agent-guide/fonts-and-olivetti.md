@@ -21,6 +21,32 @@ Confirm with `M-: (memq 'markdown-table-face mixed-pitch-fixed-pitch-faces)`. If
 
 **Startup font-lock race (`cm/refontify-user-buffers`).** `fontaine-set-preset` in fontaine's `:config` calls `set-face-attribute` on `default`, which cascades face-spec recomputation across every face inheriting from default — i.e. all `font-lock-*-face`s. If that cascade lands *after* the initial display pass on already-visible buffers (most reliably `*scratch*`), they render with no font-lock applied until the first redisplay catches up. Symptom: ~1-in-5 starts show un-fontified `*scratch*` (and occasionally other startup-visible buffers) until you press any key. Workaround: `cm/refontify-user-buffers` runs `font-lock-flush` + `font-lock-ensure` on every user buffer with `font-lock-mode` on, hooked into `after-init-hook`. Internal buffers (leading-space names) are skipped to avoid touching daemon/server bookkeeping. If the symptom returns despite the workaround, suspect an additional face-attribute setter that runs *after* `after-init-hook` (e.g. a hook on `window-setup-hook`) and move the re-fontify there instead.
 
+## Table alignment on screen: valign (on trial since 2026-11-26)
+
+`valign-mode` runs on `markdown-mode-hook` and `org-mode-hook`; `gfm-mode`, which every `.md` file opens in, derives from `markdown-mode`, so the one hook covers it. valign aligns tables **on screen only**. It puts a `(space :align-to (PIXELS))` display property on the space before each `|`, plus an overlay, with column widths measured in pixels. The bytes in the file never change. That is why tables can be stored minimal (`| a | b |`), and why ✅ (two columns wide) and proportional text still line up. It re-aligns on every jit-lock refontify, except straight after the commands in `valign-not-align-after-list` (`self-insert-command` among them), so typing in a big table stays fast.
+
+How it fits with the table exceptions above:
+- `org-table` and `markdown-table-face` stay on `mixed-pitch-fixed-pitch-faces`. They still matter wherever valign does not run: TTY frames, tables over `valign-max-table-size` (4000 chars, drawn in `valign-table-fallback`), and buffers with `valign-mode` off. Taking them off would let table text render in Inter while valign keeps the columns straight. That combination is untested.
+- Editing commands still pad the source. In markdown, TAB in a table runs `markdown-table-align` while `markdown-table-align-p` is `t` (the default). In org, TAB and `C-c C-c` run `org-table-align`. To keep a markdown table minimal while editing it, set `markdown-table-align-p` to nil.
+- Each cell needs a space on each side of its content. With `markdown-hide-urls`, a hidden link still takes its full width, because valign doesn't account for character composition.
+- Diffs, `cat` and magit show the raw text. Only buffers with `valign-mode` on are aligned.
+
+**Probe.** To check alignment in a live Emacs, measure where each `|` is drawn. With valign on, every row of a table reports the same x positions. With it off (`valign-mode -1`), the rows of a minimal table differ.
+```elisp
+(save-excursion
+  (goto-char (point-min))
+  (let (rows)
+    (while (re-search-forward "^|" nil t)
+      (let ((eol (line-end-position)) xs)
+        (goto-char (line-beginning-position))
+        (while (search-forward "|" eol t)
+          (push (car (posn-x-y (posn-at-point (1- (point))))) xs))
+        (push (nreverse xs) rows))
+      (forward-line 1))
+    (nreverse rows)))
+```
+The buffer has to be shown in a window (`posn-at-point` returns nil otherwise). Call `(redisplay t)` first. On 2026-11-26, Emacs 31.1 pgtk, a minimal six-row gfm table gave `(0 503 995 1091)` on every row with valign on, and six different lists with it off. An org table gave the same x positions on every row (they start at 22 px because of `org-indent-mode`).
+
 ## Olivetti (centered prose column)
 
 `olivetti-mode` is the distraction-free reading column for text-ish buffers

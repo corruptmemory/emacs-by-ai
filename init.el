@@ -1284,20 +1284,68 @@ so an open review never reads half a file."
       (with-current-buffer buffer
         (revert-buffer t t)))))
 
-(defun cm/diff-review-worktree (&optional choose-base)
+(defun cm/diff-review--common-dir (root)
+  "The common git directory of the repository at ROOT, absolute."
+  (expand-file-name (car (cm/diff-review--git root "rev-parse" "--git-common-dir"))
+                    root))
+
+(defun cm/diff-review--worktrees (root)
+  "The worktrees of the repository at ROOT, as (PATH . BRANCH) pairs.
+BRANCH is nil for a detached HEAD.  Bare entries, prunable ones (their
+folder is gone) and diff-review's own read-only throwaways under
+review/worktrees/ are left out."
+  (let ((throwaways (expand-file-name "review/worktrees/"
+                                      (cm/diff-review--common-dir root)))
+        entries path branch skip)
+    (cl-flet ((flush ()
+                (when (and path (not skip) (not (file-in-directory-p path throwaways)))
+                  (push (cons path branch) entries))
+                (setq path nil branch nil skip nil)))
+      (dolist (line (cm/diff-review--git root "worktree" "list" "--porcelain"))
+        (cond ((string-prefix-p "worktree " line)
+               (flush)
+               (setq path (substring line (length "worktree "))))
+              ((string-prefix-p "branch refs/heads/" line)
+               (setq branch (substring line (length "branch refs/heads/"))))
+              ((or (equal line "bare") (string-prefix-p "prunable" line))
+               (setq skip t))))
+      (flush))
+    (nreverse entries)))
+
+(defun cm/diff-review--read-worktree (root)
+  "Read one of the worktrees of the repository at ROOT and return its path.
+The worktree at ROOT is the default; with only one, it is returned at once."
+  (let* ((choices (mapcar (lambda (w)
+                            (cons (format "%s  [%s]" (abbreviate-file-name (car w))
+                                          (or (cdr w) "detached"))
+                                  (car w)))
+                          (cm/diff-review--worktrees root)))
+         (here (car (seq-find (lambda (c) (file-equal-p (cdr c) root)) choices))))
+    (if (cdr choices)
+        (cdr (assoc (completing-read (format-prompt "Review worktree" here)
+                                     choices nil t nil nil here)
+                    choices))
+      (message "%s has one worktree" (abbreviate-file-name root))
+      root)))
+
+(defun cm/diff-review-worktree (&optional arg)
   "Review this repository's worktree against origin's default branch.
 The base is the remote-tracking branch itself (origin/master, say), so the
 review covers everything not yet pushed: unpushed commits and uncommitted
 changes alike.  diff-review's own default strips the origin/ and compares
 against the local branch, which in a repo committed to directly hides
 every unpushed commit.  Without an origin/HEAD, diff-review picks the base.
+Untracked files are in the review too: see `cm/diff-review--with-untracked'.
 
-With a prefix argument (C-u C-c r), read the base instead, offering the
+With one prefix argument (C-u C-c r), read the base instead, offering the
 branches, tags and recent commits; any revision git understands can be
 typed.  A new review starts with it; an existing one has its recorded base
 replaced and rescans.  Viewed marks of files whose content is unchanged
 survive, and so do the threads.  In a review's overview or sidebar, C-u
 C-c r changes the base of that review, branch and commit reviews included.
+
+With two (C-u C-u C-c r), first read which of the repository's worktrees
+to review, then the base.
 
 The file is review/worktree/NAME.json under the common git directory, NAME
 being the worktree's folder, so each worktree keeps its own review and
@@ -1305,22 +1353,25 @@ reopening it brings back its viewed marks and threads."
   (interactive "P")
   (when (derived-mode-p 'diff-review-raw-mode)
     (user-error "This is the review's JSON: edit \"base\" here, or C-c C-c back to the review first"))
-  (let* ((review (and (fboundp 'diff-review--review-buffer) (diff-review--review-buffer)))
+  (let* ((choose-base arg)
+         (choose-worktree (equal arg '(16)))
+         (current (and (fboundp 'diff-review--review-buffer) (diff-review--review-buffer)))
          ;; A review's buffers sit under .git, where git finds no working
          ;; tree, so in one take the root the review itself uses.
-         (root (or (and review (buffer-local-value 'diff-review--root review))
+         (here (or (and current (buffer-local-value 'diff-review--root current))
                    (car (cm/diff-review--git default-directory "rev-parse" "--show-toplevel"))
                    (user-error "Not in a git repository")))
-         (common (expand-file-name
-                  (car (cm/diff-review--git root "rev-parse" "--git-common-dir"))
-                  root))
-         (file (if (and choose-base review)
+         (root (if choose-worktree (cm/diff-review--read-worktree here) here))
+         ;; The review whose base C-u replaces: the one at point, unless a
+         ;; worktree was picked.
+         (review (and choose-base (not choose-worktree) current))
+         (file (if review
                    (buffer-file-name review)
                  (expand-file-name
                   (concat "review/worktree/" (file-name-nondirectory
                                               (directory-file-name root))
                           ".json")
-                  common)))
+                  (cm/diff-review--common-dir root))))
          (exists (file-exists-p file))
          (origin (car (cm/diff-review--git root "symbolic-ref" "--short"
                                            "refs/remotes/origin/HEAD")))
@@ -1333,6 +1384,60 @@ reopening it brings back its viewed marks and threads."
     ;; An existing file keeps the base it records: `diff-review-find-file'
     ;; only uses BASE when it creates the file.
     (diff-review-find-file file root base)))
+
+(defvar cm/diff-review-show-untracked t
+  "Non-nil: worktree reviews include untracked files .gitignore doesn't exclude.
+See `cm/diff-review--with-untracked'.")
+
+(defun cm/diff-review--git-paths (root paths &rest args)
+  "Run git ARGS in ROOT, with PATHS (NUL-separated) as pathspecs on stdin.
+Signal an error carrying git's message when git fails."
+  (with-temp-buffer
+    (insert paths)
+    (unless (zerop (apply #'call-process-region (point-min) (point-max) "git" t t nil
+                          "-C" root (append args '("--pathspec-from-file=-"
+                                                   "--pathspec-file-nul"))))
+      (error "git %s: %s" (car args) (string-trim (buffer-string))))))
+
+(defun cm/diff-review--with-untracked (fn &rest args)
+  "Call FN with ARGS while the review's untracked files are intent-to-add.
+:around advice on `diff-review--scan' and `diff-review--parse-hunks', the
+two places diff-review runs `git diff' against the working tree.  That
+leaves untracked files out, so a file an agent just created would be
+missing from the review and open without its added-lines tint.
+
+`git add -N' records the paths and stages none of their content; `git
+reset' takes the marks off again as soon as FN returns, because `git
+stash' (magit's too) refuses to run while one is present.  So the index
+ends as it was.  Worktree reviews only: a branch or commit review shows
+committed files.  Runs in the review buffer, after the review file is read."
+  (let* ((root diff-review--root)       ; buffer-local: read before the temp buffer
+         (untracked
+          (and cm/diff-review-show-untracked
+               (null diff-review--head) ; a worktree review
+               root
+               (with-temp-buffer
+                 (and (zerop (call-process "git" nil t nil "-C" root
+                                           "ls-files" "-z" "--others" "--exclude-standard"))
+                      (> (buffer-size) 0)
+                      (buffer-string))))))
+    (if (not (and untracked
+                  (condition-case err
+                      (progn (cm/diff-review--git-paths root untracked "add" "--intent-to-add")
+                             t)
+                    (error (message "diff-review: untracked files left out: %s"
+                                    (error-message-string err))
+                           nil))))
+        (apply fn args)
+      (unwind-protect
+          (apply fn args)
+        (condition-case err
+            (cm/diff-review--git-paths root untracked "reset" "--quiet")
+          (error (display-warning
+                  'diff-review
+                  (format "Untracked files in %s are still marked intent-to-add, \
+so git stash will refuse to run; clear them with git reset: %s"
+                          (abbreviate-file-name root) (error-message-string err)))))))))
 
 (use-package diff-review
   :straight (:host github :repo "xiaoxinghu/diff-review")
@@ -1348,7 +1453,12 @@ reopening it brings back its viewed marks and threads."
   ;; menu.  It loads no magit; waiting for magit keeps diff-review out of
   ;; startup too.
   (with-eval-after-load 'magit
-    (diff-review-magit-mode)))
+    (diff-review-magit-mode))
+  :config
+  ;; Internal functions, so re-check after a diff-review update that both
+  ;; still exist and are still the only `git diff' against the working tree.
+  (advice-add 'diff-review--scan :around #'cm/diff-review--with-untracked)
+  (advice-add 'diff-review--parse-hunks :around #'cm/diff-review--with-untracked))
 
 ;;;; all-the-icons.
 (use-package all-the-icons
@@ -1536,7 +1646,9 @@ older build without it.")
               ("C-c e a" . eglot-code-actions)
               ("C-c e f" . eglot-format)
               ("C-c e i" . eglot-find-implementation)
-              ("C-c e o" . eglot-code-action-organize-imports))
+              ("C-c e o" . eglot-code-action-organize-imports)
+              ;; Callers and callees of the function at point, as a tree.
+              ("C-c e c" . eglot-show-call-hierarchy))
   :config
   (add-hook 'eglot-managed-mode-hook
             #'cm/xref-union-disable-in-eglot-managed-buffer)

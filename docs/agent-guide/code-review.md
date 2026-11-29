@@ -22,8 +22,11 @@ ls "$d" "$d/worktree"
 ```
 
 - `worktree/<folder>.json`: Jim's `C-c r`, the worktree against
-  `origin/<default branch>`. This covers unpushed commits and uncommitted
-  changes alike. The JSON has no `head`.
+  `origin/<default branch>`. This covers unpushed commits, uncommitted
+  changes and untracked files alike. The JSON has no `head`.
+  - Each linked worktree has its own file.
+  - Untracked files appear as added, but git's index is untouched: they stay
+    `??` in `git status`.
 - `<branch>.json`: a branch review (`M-x diff-review-branch`); `head` is the branch.
 - `<old>..<new>.json`: commits picked in magit (`d v`); `head` is a commit.
 
@@ -114,6 +117,46 @@ branch or commit review also adds a git worktree under
       isn't reachable there. Use it from the overview.
   - The base can also be edited by hand: `C-c C-c` in the overview shows the
     JSON. Verified in batch, 2026-11-28.
+- **`C-u C-u C-c r` picks the worktree, then the base.**
+  - **Choices:** the repo's worktrees, listed as `path  [branch]`. diff-review's
+    own throwaways under `.git/review/worktrees/`, bare entries and prunable
+    ones are left out.
+  - **The result:** that worktree's own review,
+    `review/worktree/<folder>.json`. Its files on disk are compared with the
+    picked base, uncommitted and untracked changes included.
+  - **From inside a review,** it opens the other worktree's review and leaves
+    the current review's base alone.
+  - `M-x diff-review-branch` is different: it shows a branch's commits only.
+  - Two worktrees with the same folder name, in different parent
+    directories, would share one review file.
+- **Untracked files are in worktree reviews.**
+  - **The problem:** `git diff` leaves untracked files out, so a file an agent
+    just created would be missing from the review. diff-review runs
+    `git diff` against the working tree in two places: `diff-review--scan`
+    (the file list) and `diff-review--parse-hunks` (the added-lines tint when
+    a file opens).
+  - **The fix:** `cm/diff-review--with-untracked` is `:around` advice on both.
+    It marks the untracked files that `.gitignore` doesn't exclude as
+    intent-to-add (`git add -N`), calls diff-review's function, then clears
+    the marks with `git reset`.
+  - **Why the marks don't stay:** `git stash`, magit's included, refuses to
+    run while any intent-to-add entry exists ("Entry 'x' not uptodate.
+    Cannot merge."). A plain commit of other files would be unaffected.
+  - **If something fails:**
+    - If marking fails, for example because another git process holds
+      `index.lock`, the review opens without untracked files and says so.
+    - If clearing fails, a warning says which repo still has marks; then run
+      `git reset` there.
+  - **Opting out:** set `cm/diff-review-show-untracked` to nil.
+  - **After a diff-review update,** check that both advised functions still
+    exist and are still the only `git diff` against the working tree:
+    `grep -n '"diff"\|diff-review--range)' diff-review.el`.
+  - Verified in batch on 2026-11-28:
+    - an untracked file showed as `A` and opened with its hunk;
+    - an ignored file stayed out;
+    - `git status` was unchanged after the scan and after opening the file;
+    - `git stash` worked;
+    - a second worktree's review showed its untracked `feat.py`.
 - **Other ways to start a review:**
   - `d v` in magit's diff menu reviews the selected commits.
   - `M-x diff-review-branch` reviews a branch.

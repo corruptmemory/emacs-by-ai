@@ -1128,6 +1128,91 @@ content would always pin it at Popper's 1/6-of-the-frame minimum."
   (unless (featurep 'ghostel-module)
     (ignore-errors (ghostel-download-module))))
 
+;;;; rexel — Rex multiplexer sessions in ghostel buffers.
+;; Rex keeps shells running on its server (this machine's is found by
+;; `rex server status'); rexel streams each terminal block into a ghostel
+;; buffer, so one session can be open in Rex Rune and in Emacs at once.
+;; Whichever client last took a block sizes it: Emacs takes it when you
+;; select its window.  See docs/agent-guide/code-review.md.
+(use-package rexel
+  :straight (:host github :repo "dakra/rexel" :files ("lisp/*.el"))
+  ;; Upstream's prefix, in block buffers and everywhere else.  Org, Python and
+  ;; Magit bind C-c C-r themselves and keep it; M-x rexel-attach works there.
+  :bind-keymap ("C-c C-r" . rexel-prefix-map)
+  :bind (:map project-prefix-map
+         ;; C-x p t: this project's Rex session, made with a shell at the root
+         ;; if the server has none.  C-x p T: another tab in it.  Upstream
+         ;; suggests r/R, but C-x p r is `project-query-replace-regexp'.
+         ("t" . rexel-project)
+         ("T" . rexel-project-new))
+  :custom
+  ;; Attach shows the session's focused block instead of asking which.
+  (rexel-attach-display 'focused)
+  ;; In a project, M-x rexel uses the project's session (labelled with the
+  ;; project's name); elsewhere the session labelled "emacs".
+  (rexel-default-session-function #'rexel-project-session-label)
+  ;; Killing a block buffer only lets go of the block; its program keeps
+  ;; running on the server.  Upstream's `close' ends the program, and here
+  ;; buffers die in bulk: the C-x p p session flip kills every buffer of the
+  ;; project it leaves, which would end an agent mid-task.  Close a block on
+  ;; purpose with C-c C-r x.
+  (rexel-kill-buffer-action 'keep))
+
+;; Pickers with previews: C-c C-r r lists every block, grouped by session,
+;; plus the server's other sessions; C-c C-r t rebuilds the windows from a
+;; tab's layout.  The mode adds the blocks to `consult-buffer' (narrow key x)
+;; and Embark actions on them.  Same clone as rexel, its own folder.
+(use-package consult-rexel
+  :straight (:host github :repo "dakra/rexel" :local-repo "rexel"
+             :files ("extensions/consult-rexel/*.el"))
+  :after rexel
+  :bind (:map rexel-prefix-map
+         ("r" . consult-rexel)
+         ("t" . consult-rexel-tab))
+  :config
+  (consult-rexel-mode))
+
+;; Pushing text to a coding agent's Rex block: the rexel counterpart of
+;; `cm/ai-agent-push' (cm-herdr.el).  The text goes in as a bracketed paste,
+;; so a multi-line region stays one prompt, and a RET submits it.  From a
+;; review's overview the default text asks the agent to answer the review.
+(defun cm/rexel-agent-buffer ()
+  "The rexel block buffer of the coding agent to push to.
+The only attached block, else one picked by name."
+  ;; TODO(Jim): find the agent's block without asking.
+  (require 'rexel)                      ; `rexel-block-buffers' isn't autoloaded
+  (let ((buffers (or (rexel-block-buffers)
+                     (user-error "No Rex block is attached: C-x p t or M-x rexel-attach"))))
+    (if (cdr buffers)
+        (get-buffer (completing-read "Agent's block: "
+                                     (mapcar #'buffer-name buffers) nil t))
+      (car buffers))))
+
+(defun cm/rexel-push--default ()
+  "Default text for `cm/rexel-push': a request to answer the review here, if any."
+  (when (and (derived-mode-p 'diff-review-mode) buffer-file-name)
+    (format "Work through the open threads of the review %s, as ~/.config/emacs/docs/agent-guide/code-review.md describes."
+            (abbreviate-file-name buffer-file-name))))
+
+(defun cm/rexel-push (text)
+  "Type TEXT into the coding agent's Rex block and press RET.
+Interactively, TEXT is the active region, else read from the minibuffer;
+in a review's overview the default asks the agent to answer the review."
+  (interactive
+   (list (if (use-region-p)
+             (buffer-substring-no-properties (region-beginning) (region-end))
+           (let ((default (cm/rexel-push--default)))
+             (read-string (if default "Push to agent (RET for the review): " "Push to agent: ")
+                          nil nil default)))))
+  (let ((buffer (cm/rexel-agent-buffer)))
+    (with-current-buffer buffer
+      (ghostel-paste-string text)
+      (ghostel-send-string "\r"))
+    (message "Pushed to %s" (buffer-name buffer))))
+
+(with-eval-after-load 'rexel
+  (keymap-set rexel-prefix-map "p" #'cm/rexel-push))
+
 ;;;; diff-hl — highlight uncommitted changes in the fringe.
 (use-package diff-hl
   :custom
@@ -1140,6 +1225,130 @@ content would always pin it at Popper's 1/6-of-the-frame minimum."
   (global-diff-hl-mode)
   :config
   (diff-hl-flydiff-mode 1))
+
+;;;; diff-review — review a diff in the real files, the way a PR page does.
+;; Picking a changed file opens the file itself in its major mode, so eglot,
+;; xref and every editing command work; removed lines are drawn inline,
+;; added lines tinted, and C-c r z folds the unchanged ones.  Viewed marks
+;; clear when a file changes, and comment threads carry a verdict.  A review
+;; is a JSON file under the common git directory (review/...), which git
+;; never commits, and which an agent reads and answers with jq: see
+;; docs/agent-guide/code-review.md.  `d v' in magit's diff menu reviews the
+;; selected commits; M-x diff-review-branch a branch another worktree has.
+(defun cm/diff-review--git (root &rest args)
+  "Run git with ARGS in ROOT and return its output lines, or nil if it fails."
+  (ignore-errors (apply #'process-lines "git" "-C" root args)))
+
+(defun cm/diff-review--read-base (root default)
+  "Read a revision of the repository at ROOT for a review to compare against.
+Offers the branches, remote branches, tags and the last 30 commits; any
+revision git understands can be typed as well, such as HEAD~3.  DEFAULT
+comes first and is taken on an empty answer."
+  (let* ((refs (cm/diff-review--git root "for-each-ref" "--format=%(refname:short)"
+                                    "--exclude=refs/remotes/*/HEAD"
+                                    "refs/heads" "refs/remotes" "refs/tags"))
+         (commits (cm/diff-review--git root "log" "-n" "30" "--format=%h %s"))
+         (answer (completing-read (format-prompt "Review against" default)
+                                  (delete-dups (append (and default (list default))
+                                                       refs commits))
+                                  nil nil nil nil default))
+         ;; A commit picked from the list reads "<hash> <subject>".
+         (rev (if (member answer commits) (car (split-string answer " ")) answer)))
+    (unless (cm/diff-review--git root "rev-parse" "--verify" "--quiet"
+                                 (concat rev "^{commit}"))
+      (user-error "Not a commit in %s: %s" (abbreviate-file-name root) rev))
+    rev))
+
+(defun cm/diff-review--file-base (file)
+  "The base recorded in the review FILE, or nil."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (gethash "base" (json-parse-buffer))))
+
+(defun cm/diff-review--set-base (file base)
+  "Record BASE in the review FILE and rescan any open review of it.
+The JSON is parsed and written back losslessly (null and false stay
+themselves, keys unknown here stay), through a temporary file and a rename,
+so an open review never reads half a file."
+  (let ((data (with-temp-buffer
+                (insert-file-contents file)
+                (json-parse-buffer)))
+        (tmp (concat file ".new")))
+    (puthash "base" base data)
+    (with-temp-file tmp
+      (insert (json-serialize data))
+      (json-pretty-print-buffer)
+      (insert "\n"))
+    (rename-file tmp file t)
+    (when-let* ((buffer (find-buffer-visiting file)))
+      (with-current-buffer buffer
+        (revert-buffer t t)))))
+
+(defun cm/diff-review-worktree (&optional choose-base)
+  "Review this repository's worktree against origin's default branch.
+The base is the remote-tracking branch itself (origin/master, say), so the
+review covers everything not yet pushed: unpushed commits and uncommitted
+changes alike.  diff-review's own default strips the origin/ and compares
+against the local branch, which in a repo committed to directly hides
+every unpushed commit.  Without an origin/HEAD, diff-review picks the base.
+
+With a prefix argument (C-u C-c r), read the base instead, offering the
+branches, tags and recent commits; any revision git understands can be
+typed.  A new review starts with it; an existing one has its recorded base
+replaced and rescans.  Viewed marks of files whose content is unchanged
+survive, and so do the threads.  In a review's overview or sidebar, C-u
+C-c r changes the base of that review, branch and commit reviews included.
+
+The file is review/worktree/NAME.json under the common git directory, NAME
+being the worktree's folder, so each worktree keeps its own review and
+reopening it brings back its viewed marks and threads."
+  (interactive "P")
+  (when (derived-mode-p 'diff-review-raw-mode)
+    (user-error "This is the review's JSON: edit \"base\" here, or C-c C-c back to the review first"))
+  (let* ((review (and (fboundp 'diff-review--review-buffer) (diff-review--review-buffer)))
+         ;; A review's buffers sit under .git, where git finds no working
+         ;; tree, so in one take the root the review itself uses.
+         (root (or (and review (buffer-local-value 'diff-review--root review))
+                   (car (cm/diff-review--git default-directory "rev-parse" "--show-toplevel"))
+                   (user-error "Not in a git repository")))
+         (common (expand-file-name
+                  (car (cm/diff-review--git root "rev-parse" "--git-common-dir"))
+                  root))
+         (file (if (and choose-base review)
+                   (buffer-file-name review)
+                 (expand-file-name
+                  (concat "review/worktree/" (file-name-nondirectory
+                                              (directory-file-name root))
+                          ".json")
+                  common)))
+         (exists (file-exists-p file))
+         (origin (car (cm/diff-review--git root "symbolic-ref" "--short"
+                                           "refs/remotes/origin/HEAD")))
+         (base (if choose-base
+                   (cm/diff-review--read-base
+                    root (or (and exists (cm/diff-review--file-base file)) origin))
+                 origin)))
+    (when (and choose-base exists)
+      (cm/diff-review--set-base file base))
+    ;; An existing file keeps the base it records: `diff-review-find-file'
+    ;; only uses BASE when it creates the file.
+    (diff-review-find-file file root base)))
+
+(use-package diff-review
+  :straight (:host github :repo "xiaoxinghu/diff-review")
+  :bind ("C-c r" . cm/diff-review-worktree)
+  :custom
+  ;; The prefix of the in-file commands (upstream: C-c _).  Inside a review
+  ;; file it shadows the global C-c r, which only starts a review anyway.
+  (diff-review-command-prefix "C-c r")
+  :hook
+  ((diff-review-mode diff-review-sidebar-mode) . hl-line-mode)
+  :init
+  ;; The worktrees section in magit-status and `d v' (Review) in magit's diff
+  ;; menu.  It loads no magit; waiting for magit keeps diff-review out of
+  ;; startup too.
+  (with-eval-after-load 'magit
+    (diff-review-magit-mode)))
 
 ;;;; all-the-icons.
 (use-package all-the-icons

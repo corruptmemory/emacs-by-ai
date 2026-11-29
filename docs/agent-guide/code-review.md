@@ -1,0 +1,215 @@
+# Code review: diff-review and rexel
+
+Added 2026-11-28. Jim reads an agent's changes as files in a codebase, not as
+a diff. **diff-review** opens each changed file itself, in its own major mode
+with eglot running, and draws the diff on top. Its comment threads live in a
+JSON file that the agent answers. **rexel** puts the agent's Rex terminal in
+an Emacs buffer beside the review, and `cm/rexel-push` types a prompt into it.
+Both packages were three weeks old when added, so expect upstream changes.
+
+## The agent's side: answering a review
+
+When Jim's prompt names a review file, or says "work through the review",
+this is the protocol. diff-review's README defines the format, and it was
+checked against a throwaway repo on 2026-11-28.
+
+**Where reviews live.** Under the common git directory, never in the working
+tree, so git never commits them:
+
+```sh
+d=$(git rev-parse --git-common-dir)/review
+ls "$d" "$d/worktree"
+```
+
+- `worktree/<folder>.json`: Jim's `C-c r`, the worktree against
+  `origin/<default branch>`. This covers unpushed commits and uncommitted
+  changes alike. The JSON has no `head`.
+- `<branch>.json`: a branch review (`M-x diff-review-branch`); `head` is the branch.
+- `<old>..<new>.json`: commits picked in magit (`d v`); `head` is a commit.
+
+**Read the open threads.** A thread is a comment with a `path`. A comment
+without a `path` is about the review as a whole.
+
+```sh
+f=$d/worktree/emacs.json
+jq '.comments[] | select(.resolved != true)' "$f"
+```
+
+`lines` is `[first, last]`, inclusive. The numbers count lines in the version
+of the file that `blob` names, which may be older than the file on disk.
+`git cat-file -p <blob>` shows what Jim was looking at, and
+`git diff <blob> $(git hash-object <path>)` shows how it has moved since.
+
+**Answer each thread.**
+1. Fix the code, or work out why not.
+2. Re-read the file just before writing it. Emacs writes the same file when
+   Jim comments, so a copy you read earlier may be stale.
+3. Append a reply, and set `resolved` only when the thread is settled. If you
+   disagree, or have a question for Jim, reply without resolving.
+
+```sh
+jq --arg id k3f9a1 --arg at "$(date -Iseconds)" \
+   --arg body "Capped at 5 retries in retry.go:41." \
+   '(.comments[] | select(.id == $id)) |= (.replies += [{author: "claude", at: $at, body: $body}] | .resolved = true)' \
+   "$f" > "$f.new" && mv "$f.new" "$f"
+```
+
+Always write to `$f.new` and then `mv`. Emacs rereads the file whenever it
+changes on disk, and a half-written file would break the open review. When
+you're done, tell Jim; `g` in the review's overview rescans it. Files whose
+content changed lose their viewed mark, and a thread whose lines your change
+touched shows as outdated.
+
+**Never:**
+- delete a thread, or edit Jim's messages;
+- touch `viewed`, `base`, `head`, `root` or `format`;
+- set `verdict` on your own work. The verdict is the reviewer's: `changes`
+  hands the turn to the author, `approved` to the merge.
+
+Unknown keys survive Emacs's writes, so a reply may carry extras such as
+`"severity"` when they help.
+
+**Starting a thread** (when Jim asks you to review something). Append an
+object with a fresh short `id`. Its `blob` is `git hash-object -w <path>` for
+a worktree review, or `git rev-parse <head>:<path>` for a branch or commit
+review:
+
+```sh
+jq --arg blob "$(git hash-object -w src/a.go)" --arg at "$(date -Iseconds)" \
+   '.comments += [{id: "a1b2c3", path: "src/a.go", lines: [12, 15], blob: $blob,
+                   author: "claude", at: $at, body: "Retries forever.", replies: []}]' \
+   "$f" > "$f.new" && mv "$f.new" "$f"
+```
+
+**Repos that must stay untouched**, such as the Owlet clones under
+`~/owletcare`: don't open a review there. It writes under `.git/review/`, and a
+branch or commit review also adds a git worktree under
+`.git/review/worktrees/`.
+
+## Jim's side: diff-review
+
+- **`C-c r`** (`cm/diff-review-worktree`) opens or creates the review of the
+  current repo's worktree. The base is passed in explicitly as `origin/HEAD`'s
+  target, such as `origin/master`.
+  - **Trap:** diff-review's own default, `diff-review-default-branch`, strips
+    the `origin/` and compares against the *local* branch. In a repo committed
+    to directly, that hides every commit not yet pushed.
+  - Each review file records the base it was created with, so changing this
+    later doesn't move existing reviews.
+- **`C-u C-c r` picks the base.**
+  - **Choices:** branches, remote branches, tags and the last 30 commits, with
+    the current base as the default. Any revision git understands can also
+    be typed, such as `HEAD~3`.
+  - **Where it applies:** in a review's overview or sidebar it changes that
+    review's base, branch and commit reviews included, and the review
+    rescans. Anywhere else, it starts a new worktree review at that base, or
+    re-bases the existing one.
+  - **What survives:** viewed marks on files whose content is unchanged, the
+    threads, and JSON keys diff-review doesn't know (null and false stay
+    themselves).
+  - **Two traps:**
+    - A review's buffers live under `.git`, where git finds no working tree,
+      so the command takes the root from the review itself.
+    - Inside a reviewed file, `C-c r` is diff-review's prefix, so the picker
+      isn't reachable there. Use it from the overview.
+  - The base can also be edited by hand: `C-c C-c` in the overview shows the
+    JSON. Verified in batch, 2026-11-28.
+- **Other ways to start a review:**
+  - `d v` in magit's diff menu reviews the selected commits.
+  - `M-x diff-review-branch` reviews a branch.
+  - magit-status lists each worktree's branch with its review state (from
+    `diff-review-magit-mode`, turned on once magit loads).
+- **Overview and sidebar keys:**
+  - `RET` opens a file, `n` / `p` move between files, `u` jumps to the next
+    unviewed one, `v` toggles viewed.
+  - `g` rescans, `t` toggles the sidebar.
+  - `A` approves, `C` requests changes, `q` ends the review.
+- **In a reviewed file**, the prefix is `C-c r` (upstream's is `C-c _`):
+  - `n` / `p` move between hunks, across files; `v` marks the file viewed and
+    opens the next.
+  - `z` folds the unchanged lines, `d` toggles the inline removed lines.
+  - `c` comments on the region or line; `r` replies, `x` resolves, `N` / `P`
+    move between threads.
+  - `M-g n` / `M-g p` also walk hunks with no prefix.
+  - Inside a review file, `C-c r` is this prefix and shadows the global
+    "start a review" binding.
+- **Removing worktrees:** diff-review removes only the throwaway worktrees it
+  added under `.git/review/worktrees/`, each locked with the Emacs pid that
+  owns it. One with changes in it is kept and named. (This was read in the
+  source before install, 2026-11-28.)
+
+## Jim's side: rexel
+
+Rex runs shells on its server. rexel streams each terminal block into a
+ghostel buffer, feeding Rex's libghostty stream straight into ghostel's
+engine. One session can therefore be open in Rex Rune and Emacs at the same
+time. rexel finds this machine's server by itself, through `rex server status`.
+
+- **Keys:**
+  - `C-x p t` opens this project's session, labelled with the project's name.
+    If the server has no such session, it creates one with a shell at the
+    project root.
+  - `C-x p T` opens another tab in that session.
+  - Upstream suggests `r` / `R` for these, but `C-x p r` is
+    `project-query-replace-regexp`.
+  - `M-x rexel` opens the project's session in a project, and the session
+    labelled `emacs` elsewhere. `M-x rexel-attach` picks any session.
+- **`C-c C-r`** is the prefix in block buffers and globally. Org, Python and
+  Magit buffers bind `C-c C-r` themselves and keep it.
+  - `r`: `consult-rexel`, blocks grouped by session, with previews.
+  - `t`: a tab's layout.
+  - `p`: `cm/rexel-push`.
+  - `3` / `2`: split right or below. `c`: new tab.
+  - `d`: detach (the shells keep running). `x`: close the block, which ends
+    its program.
+- **Killing a block buffer only lets go of the block**
+  (`rexel-kill-buffer-action` is `keep`). Upstream's `close` would end the
+  program, and the `C-x p p` session flip kills every buffer of the project
+  it leaves, an agent's terminal included.
+- **Size:** whichever client took a block last sets its size, and Emacs takes
+  it when you select its window. An agent's TUI therefore reflows when you
+  switch between Rex Rune and Emacs. The mode line shows
+  `[Sized by another client WxH]` while Emacs doesn't own the block.
+- **Colors:** while Emacs owns a block, rexel sends the Emacs theme's colors
+  to the server, so that block's programs see them.
+- **`cm/rexel-push`** pastes the text as a bracketed paste, so multi-line text
+  stays one prompt, then sends `RET`. In a review's overview, its default
+  text asks the agent to work through that review's open threads, with this
+  guide's absolute path. That lets an agent in any repo find the protocol.
+  `cm/rexel-agent-buffer` decides which block receives the text: today it
+  asks when more than one is attached.
+- **Shell integration (optional, not set up):** prompt navigation
+  (`C-c M-n` / `C-c M-p`) in block buffers needs ghostel's fish script
+  sourced under Rex, because the Rex server starts those shells, not ghostel.
+  The line for `~/.config/fish/config.fish`:
+  `test "$TERM_PROGRAM" = rex; and source ~/.config/emacs/straight/repos/ghostel/etc/shell/ghostel.fish`.
+  Directory tracking works without it, from the process reports Rex sends.
+
+## Install and versions
+
+All three come from straight, with recipes in `init.el`:
+- `diff-review`: `xiaoxinghu/diff-review`. It needs `magit-section`, which
+  magit brings.
+- `rexel`: `dakra/rexel`, `:files ("lisp/*.el")`.
+- `consult-rexel`: the same clone (`:local-repo "rexel"`), `:files
+  ("extensions/consult-rexel/*.el")`.
+
+rexel needs:
+- ghostel 0.66.0, installed here.
+- websocket 1.15 or later. The installed clone, `straight/repos/emacs-websocket`,
+  says `;; Version: 1.16`. Its `websocket-version` variable still says
+  "1.12"; ignore it.
+- Rex 0.1.0-preview.20 or later. The CLI here is `0.1.0-snapshot.2714` and the
+  server `0.1.0-snapshot.2696` (API revision 27).
+
+`rexel-block-buffers` is not autoloaded, so code that calls it before rexel
+loads must `(require 'rexel)` first, as `cm/rexel-agent-buffer` does.
+
+Verified in batch on 2026-11-28:
+- `cm/diff-review-worktree` on a throwaway repo listed both an unpushed commit
+  and an uncommitted edit against `origin/master`.
+- A thread added and answered with the `jq` above came back as
+  "1 comment, 0 open".
+- rexel listed the same four sessions as `rex ls`.
+- `cm/rexel-push` into a throwaway session (`rexel-test`, killed afterwards)
+  ran `echo rexel-push-(math 6 \* 7)`, which printed `rexel-push-42`.

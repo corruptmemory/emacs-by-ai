@@ -1158,6 +1158,237 @@ content would always pin it at Popper's 1/6-of-the-frame minimum."
   ;; purpose with C-c C-r x.
   (rexel-kill-buffer-action 'keep))
 
+;; Rex hosts reached over ssh.  `rex hosts' knows the desktop only as
+;; ssh://[USER@]HOST[:PORT]/SOCKET, which Rex Rune and the rex CLI reach by
+;; forwarding the server's socket with `ssh -N -L'.  rexel missed it twice:
+;; it no longer read `rex hosts list --json' (see `cm/rexel--ssh-hosts-json'),
+;; and it dials only sockets and http(s), so it left ssh:// addresses out.
+;; Here each such address stands for a local socket,
+;; $XDG_RUNTIME_DIR/rexel-ssh/<emacs pid>-<hash>.sock, that an ssh forward
+;; serves, and rexel dials that like this machine's socket.  An address without a SOCKET, which
+;; makes Rex run rex on the host to find it, is still left out.  A forward
+;; runs until ssh ends it, as when the link dies, or Emacs exits.
+(defvar cm/rexel--ssh-forwards (make-hash-table :test #'equal)
+  "The ssh forwards by local socket: plists of :dest, :port, :socket, :process and :siblings.
+:siblings are the sockets of the host's other addresses.")
+
+(defun cm/rexel--ssh-socket (address)
+  "The local socket standing for the server ADDRESS, if an ssh:// one.
+ADDRESS is ssh://[USER@]HOST[:PORT]/SOCKET; any other gives nil."
+  (when (let ((case-fold-search t)) (string-match-p "\\`ssh://" address))
+    (require 'url-parse)
+    (let* ((url (url-generic-parse-url address))
+           (host (string-trim (or (url-host url) "") "\\[" "\\]"))
+           (socket (url-unhex-string (url-filename url))))
+      (when (and (not (string-empty-p host)) (file-name-absolute-p socket))
+        ;; The pid keeps each Emacs to its own forwards: another's start or
+        ;; end would delete this one's socket under its ssh.
+        (let ((path (expand-file-name
+                     (format "%d-%s.sock" (emacs-pid)
+                             (substring (secure-hash 'sha256 address) 0 16))
+                     (expand-file-name "rexel-ssh" (or (getenv "XDG_RUNTIME_DIR")
+                                                       temporary-file-directory)))))
+          (unless (gethash path cm/rexel--ssh-forwards)
+            (puthash path (list :dest (if (url-user url) (concat (url-user url) "@" host) host)
+                                :port (url-portspec url) :socket socket)
+                     cm/rexel--ssh-forwards))
+          path)))))
+
+(defun cm/rexel--ssh-start (path)
+  "The ssh process forwarding the local socket PATH, started if none runs."
+  (let* ((forward (gethash path cm/rexel--ssh-forwards))
+         (proc (plist-get forward :process)))
+    (if (process-live-p proc)
+        proc
+      (let ((dir (file-name-directory path)))
+        (make-directory dir t)
+        (set-file-modes dir #o700))
+      (ignore-errors (delete-file path))  ; a dead forward's, so it exists only while one serves
+      (let* ((default-directory (expand-file-name "~/"))
+             (port (plist-get forward :port))
+             (buffer (get-buffer-create (format " *rexel-ssh %s*" (file-name-base path))))
+             (proc (progn
+                     (with-current-buffer buffer (erase-buffer))
+                     (make-process
+                      :name (concat "rexel-ssh " (plist-get forward :dest))
+                      :buffer buffer :noquery t :connection-type 'pipe
+                      ;; Rex's own options: never prompt, no shared master
+                      ;; connection, and notice a dead link within 45 seconds.
+                      :command `("ssh" "-N" "-T" "-o" "BatchMode=yes" "-o" "ConnectTimeout=10"
+                                 "-o" "ServerAliveInterval=15" "-o" "ServerAliveCountMax=3"
+                                 "-o" "ControlMaster=no" "-o" "ControlPath=none"
+                                 "-o" "ExitOnForwardFailure=yes" "-o" "StreamLocalBindUnlink=yes"
+                                 "-o" "StreamLocalBindMask=0177"
+                                 ,@(and port (list "-p" (number-to-string port)))
+                                 "-L" ,(concat path ":" (plist-get forward :socket))
+                                 "--" ,(plist-get forward :dest))
+                      :sentinel
+                      (lambda (proc _event)
+                        ;; Unless a newer forward serves the path by now.
+                        (when (and (not (process-live-p proc))
+                                   (eq proc (plist-get (gethash path cm/rexel--ssh-forwards)
+                                                       :process)))
+                          (ignore-errors (delete-file path))))))))
+        (puthash path (plist-put forward :process proc) cm/rexel--ssh-forwards)
+        proc))))
+
+(defun cm/rexel--ssh-up-p (path)
+  "Non-nil if an ssh forward serves the local socket PATH."
+  (and (process-live-p (plist-get (gethash path cm/rexel--ssh-forwards) :process))
+       (file-exists-p path)))
+
+(defun cm/rexel--ssh-wait (path)
+  "Start the forward of PATH and wait until it serves.
+Return nil once it does, else why not."
+  (let* ((forward (gethash path cm/rexel--ssh-forwards))
+         (proc (cm/rexel--ssh-start path))
+         (deadline (+ (float-time) 20)))
+    ;; ssh makes the socket once it has logged in.
+    (while (and (process-live-p proc) (not (file-exists-p path))
+                (< (float-time) deadline))
+      (accept-process-output proc 0.1))
+    (cond ((cm/rexel--ssh-up-p path) nil)
+          ((process-live-p proc)
+           (delete-process proc)
+           (format "%s: no forward within 20 seconds" (plist-get forward :dest)))
+          (t (cm/rexel--ssh-why path)))))
+
+(defun cm/rexel--ssh-why (path)
+  "Why the ssh forward of PATH ended: ssh's last line, after its destination."
+  (let ((forward (gethash path cm/rexel--ssh-forwards)))
+    (format "%s: %s" (plist-get forward :dest)
+            (let ((proc (plist-get forward :process)))
+              (or (and (buffer-live-p (process-buffer proc))
+                       (with-current-buffer (process-buffer proc)
+                         (car (last (split-string (buffer-string) "\n" t "[ \t\r]+")))))
+                  (format "ssh exited with %d" (process-exit-status proc)))))))
+
+(defun cm/rexel--ssh-note-siblings (endpoints)
+  "Tell each ssh forward among ENDPOINTS, one host's, about the others.
+Once rexel dials one of them, `cm/rexel--ssh-ws-open' stops the rest, so
+a host reached at several addresses keeps one ssh connection."
+  (dolist (endpoint endpoints)
+    (when-let* ((forward (gethash endpoint cm/rexel--ssh-forwards)))
+      (puthash endpoint (plist-put forward :siblings (remove endpoint endpoints))
+               cm/rexel--ssh-forwards))))
+
+(defun cm/rexel--ssh-connect (host &rest _)
+  "Before `rexel--connect' dials HOST, bring up one of its ssh forwards.
+HOST is (LABEL . ENDPOINTS).  Its forwards are tried in order until one
+serves; an endpoint of another kind ends the search, as rexel dials it."
+  (let ((endpoints (cdr host))
+        errors)
+    (cm/rexel--ssh-note-siblings endpoints)
+    (unless (seq-some #'cm/rexel--ssh-up-p endpoints)
+      (catch 'done
+        (dolist (endpoint endpoints)
+          (let ((forward (or (gethash endpoint cm/rexel--ssh-forwards)
+                             (throw 'done nil))))
+            (message "rexel: ssh to %s..." (plist-get forward :dest))
+            (let ((err (cm/rexel--ssh-wait endpoint)))
+              (if err (push err errors) (throw 'done nil)))))
+        (user-error "Cannot reach %s over ssh: %s"
+                    (or (car host) "the server") (string-join (nreverse errors) "; "))))))
+
+(defun cm/rexel--ssh-ws-open (fn endpoint &rest args)
+  "Around `rexel--ws-open': dial ENDPOINT with FN unless its ssh forward is down.
+A forward that is down is started for rexel's next try, without waiting:
+rexel redials from timers, which must not stop Emacs while ssh tries.  It
+is not, while another address of its host serves: rexel dials that next.
+Dialling a forward stops those of the host's other addresses."
+  (when-let* ((forward (gethash endpoint cm/rexel--ssh-forwards)))
+    (if (cm/rexel--ssh-up-p endpoint)
+        (dolist (other (plist-get forward :siblings))
+          (let ((proc (plist-get (gethash other cm/rexel--ssh-forwards) :process)))
+            (when (process-live-p proc)
+              (delete-process proc))))
+      (unless (seq-some #'cm/rexel--ssh-up-p (plist-get forward :siblings))
+        (cm/rexel--ssh-start endpoint))
+      (error "The ssh forward to %s is not up yet" (plist-get forward :dest))))
+  (apply fn endpoint args))
+
+;; C-c C-r r lists the sessions of the servers rexel is connected to, so
+;; Emacs connects to all of them once it is idle after starting, as Rex Rune
+;; does.  Nothing is attached; a server that cannot be reached is named in a
+;; message.  A connection with no session attached is not redialled when it
+;; drops: M-x cm/rexel-connect-hosts connects again.
+(defvar cm/rexel-connect-at-startup t
+  "Non-nil: once idle after starting, connect rexel to every Rex server it knows.")
+
+(defun cm/rexel-connect-hosts ()
+  "Connect rexel to every Rex server it knows that it isn't connected to.
+Without waiting: a server reached over ssh is connected once one of its
+forwards serves, and every address is tried at once."
+  (interactive)
+  (require 'rexel)
+  (dolist (host (rexel--hosts))
+    (unless (seq-find (lambda (conn) (equal (rexel--conn-endpoints conn) (cdr host)))
+                      rexel--conns)
+      (cm/rexel--connect-later host))))
+
+(defun cm/rexel--connect-later (host)
+  "Connect to HOST, (LABEL . ENDPOINTS), from a timer once it can be dialled.
+Its ssh forwards start at once; the connection waits for one to serve.
+If none does, a message says why."
+  (let* ((forwards (seq-filter (lambda (e) (gethash e cm/rexel--ssh-forwards)) (cdr host)))
+         (name (or (car host) "this machine"))
+         (deadline (+ (float-time) 25))
+         timer)
+    (cm/rexel--ssh-note-siblings (cdr host))
+    (mapc #'cm/rexel--ssh-start forwards)
+    (setq timer
+          (run-at-time
+           0 0.5
+           (lambda ()
+             (cond ((or (null forwards) (seq-some #'cm/rexel--ssh-up-p forwards))
+                    (cancel-timer timer)
+                    (condition-case err
+                        (rexel--connect host #'ignore)
+                      (error (message "rexel: cannot connect to %s: %s"
+                                      name (error-message-string err)))))
+                   ((or (> (float-time) deadline)
+                        (not (seq-some (lambda (e)
+                                         (process-live-p
+                                          (plist-get (gethash e cm/rexel--ssh-forwards) :process)))
+                                       forwards)))
+                    (cancel-timer timer)
+                    (message "rexel: cannot reach %s over ssh: %s" name
+                             (mapconcat #'cm/rexel--ssh-why forwards "; ")))))))))
+
+(add-hook 'emacs-startup-hook
+          (lambda ()
+            (when cm/rexel-connect-at-startup
+              (run-with-idle-timer
+               2 nil
+               (lambda ()
+                 (condition-case err
+                     (cm/rexel-connect-hosts)
+                   (error (message "rexel: connecting at startup: %s"
+                                   (error-message-string err)))))))))
+
+(defun cm/rexel--ssh-normalize (fn address)
+  "Around `rexel--normalize-endpoint': an ssh:// ADDRESS is its local socket."
+  (or (and (stringp address) (cm/rexel--ssh-socket address))
+      (funcall fn address)))
+
+(defun cm/rexel--ssh-hosts-json (fn &rest args)
+  "Around `rexel--rex-json': `rex hosts list' entries in the shape rexel reads.
+Rex (0.1.0-snapshot.2714) nests each host's label and endpoints under
+`host'; rexel reads them from the entry itself, so it found no host at
+all.  Entries of the flat shape pass unchanged."
+  (let ((result (apply fn args)))
+    (if (equal args '("hosts" "list" "--json"))
+        (cons (cons 'hosts (mapcar (lambda (entry) (or (alist-get 'host entry) entry))
+                                   (alist-get 'hosts result)))
+              result)
+      result)))
+
+(with-eval-after-load 'rexel
+  (advice-add 'rexel--rex-json :around #'cm/rexel--ssh-hosts-json)
+  (advice-add 'rexel--normalize-endpoint :around #'cm/rexel--ssh-normalize)
+  (advice-add 'rexel--connect :before #'cm/rexel--ssh-connect)
+  (advice-add 'rexel--ws-open :around #'cm/rexel--ssh-ws-open))
+
 ;; Pickers with previews: C-c C-r r lists every block, grouped by session,
 ;; plus the server's other sessions; C-c C-r t rebuilds the windows from a
 ;; tab's layout.  The mode adds the blocks to `consult-buffer' (narrow key x)

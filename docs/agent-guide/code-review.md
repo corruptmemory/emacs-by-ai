@@ -186,7 +186,8 @@ branch or commit review also adds a git worktree under
 Rex runs shells on its server. rexel streams each terminal block into a
 ghostel buffer, feeding Rex's libghostty stream straight into ghostel's
 engine. One session can therefore be open in Rex Rune and Emacs at the same
-time. rexel finds this machine's server by itself, through `rex server status`.
+time. rexel finds this machine's server through `rex server status`, and
+other machines' servers through `rex hosts` (see **Other machines** below).
 
 - **Keys:**
   - `C-x p t` opens this project's session, labelled with the project's name.
@@ -281,8 +282,14 @@ time. rexel finds this machine's server by itself, through `rex server status`.
     `rexel--normalize-endpoint`, `rexel--connect` and `rexel--ws-open`. After
     a rexel update, check that `(rexel--hosts)` still lists `desktop` with
     a `rexel-ssh/` socket.
-  - Both gaps belong upstream (`dakra/rexel`), but neither has been reported
-    yet.
+  - Both gaps are reported upstream:
+    - [dakra/rexel#9](https://github.com/dakra/rexel/pull/9) is a pull
+      request with the fix for the nested host list, from the fork
+      `corruptmemory/rexel`. Once it is merged and straight pulls it,
+      `cm/rexel--ssh-hosts-json` does nothing and can go.
+    - [dakra/rexel#10](https://github.com/dakra/rexel/issues/10) asks for
+      `ssh://` support and offers a pull request. If dakra wants one, the
+      `cm/rexel--ssh-*` advice is the starting point.
 - **Shell integration (optional, not set up):** prompt navigation
   (`C-c M-n` / `C-c M-p`) in block buffers needs ghostel's fish script
   sourced under Rex, because the Rex server starts those shells, not ghostel.
@@ -338,3 +345,10 @@ attached on the desktop):
     `godlike-omarchy` tunnel kept running.
   - The extra host was named in a message.
   - A second call added nothing.
+
+Verified live by Jim on 2026-11-28:
+- After a restart, the startup connect reached both this machine and the
+  desktop, through one ssh process.
+- `C-c C-r y` pasted a screenshot into Claude Code twice: in a block on this
+  machine, where rexel typed the `/tmp` path, and in the desktop's `beacon`
+  session, where the file was uploaded first. Both arrived as `[Image #N]`.

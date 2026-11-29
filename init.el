@@ -1442,7 +1442,13 @@ in a review's overview the default asks the agent to answer the review."
     (message "Pushed to %s" (buffer-name buffer))))
 
 (with-eval-after-load 'rexel
-  (keymap-set rexel-prefix-map "p" #'cm/rexel-push))
+  (keymap-set rexel-prefix-map "p" #'cm/rexel-push)
+  ;; C-c C-r y: paste the clipboard's image into a block.  Emacs reads the
+  ;; clipboard itself (shells under the Rex server have no WAYLAND_DISPLAY,
+  ;; so Claude Code's own C-v finds nothing there); ghostel saves it to
+  ;; /tmp and rexel types its path, after uploading it to a remote block's
+  ;; machine.  Claude Code makes a pasted image path an [Image #N].
+  (keymap-set rexel-prefix-map "y" #'yank-media))
 
 ;;;; diff-hl — highlight uncommitted changes in the fringe.
 (use-package diff-hl

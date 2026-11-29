@@ -202,6 +202,14 @@ time. rexel finds this machine's server by itself, through `rex server status`.
   - `r`: `consult-rexel`, blocks grouped by session, with previews.
   - `t`: a tab's layout.
   - `p`: `cm/rexel-push`.
+  - `y`: `yank-media`, which pastes the clipboard's image into the block:
+    - Emacs reads the clipboard itself, and ghostel saves the image as
+      `/tmp/ghostel-clipboard-*.png`. rexel types that path, after uploading
+      the file when the block is on another machine. Claude Code turns a
+      pasted image path into `[Image #N]`.
+    - Claude Code's own `Ctrl+V` finds nothing in a Rex block, because
+      shells under the Rex server have no `WAYLAND_DISPLAY`.
+    - Dropping a file on the block works too, and `u` uploads a file by name.
   - `3` / `2`: split right or below. `c`: new tab.
   - `d`: detach (the shells keep running). `x`: close the block, which ends
     its program.

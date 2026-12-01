@@ -230,66 +230,46 @@ other machines' servers through `rex hosts` (see **Other machines** below).
   guide's absolute path. That lets an agent in any repo find the protocol.
   `cm/rexel-agent-buffer` decides which block receives the text: today it
   asks when more than one is attached.
-- **Other machines:** rexel also offers the hosts `rex hosts` knows, such as
-  `desktop`.
+- **Other machines:** rexel also offers the hosts `rex hosts` knows: on the
+  desktop that is `laptop`, on the laptop `desktop`.
   - `M-x rexel-attach` and `M-x rexel-new-session` ask `Rex host:` once more
     than one is known. `C-x p t` and `M-x rexel` stay on this machine.
-  - `C-c C-r r` lists the sessions of every server rexel is connected to, the
-    desktop's as `home@desktop`.
+  - `C-c C-r r` lists the sessions of every server rexel is connected to,
+    another machine's as `home@laptop`.
+  - Rex knows the other machine only by `ssh://` addresses, such as
+    `ssh://nomad-artix/run/user/1000/rex/server.sock` and its Tailscale twin.
+    rexel dials them itself (`rexel-ssh.el`, rexel 0.7.0 and later): an
+    `ssh -N -L` forward to a socket in a directory of this Emacs's own, which
+    the dial waits for without blocking. A host whose address names no socket
+    is found by running `rex` on it over ssh. rexel's README, section "ssh",
+    has the details.
+  - ssh never prompts, so the host key must be in `known_hosts` and the key
+    must work without a passphrase prompt.
+  - `rexel-autostart-server` defaults to `t`: a missing server is started.
+    That covers this machine's server and an ssh host whose address names no
+    socket. The addresses here name sockets, so the other machine's server
+    is never started from Emacs.
   - **Connecting at startup:** `cm/rexel-connect-hosts` connects to every
     known server once Emacs has been idle for 2 seconds after starting, as
     Rex Rune does.
-    - It attaches nothing and never waits. A server reached over ssh is
-      connected once one of its tunnels is up. All of its addresses are
-      tried at once, and the first one up wins.
-    - A server that can't be reached is named in a message:
-      `rexel: cannot reach desktop over ssh: …`.
-    - A connection with no session attached is not redialled when it drops.
-      Run `M-x cm/rexel-connect-hosts` to connect again.
+    - It attaches nothing and never waits.
+    - A server that can't be reached is named in a message, by rexel
+      (`rexel: cannot reach laptop: …`) or, for an error while dialling, by
+      `cm/rexel-connect-hosts`.
+    - A connection with no session attached is not redialled when it drops:
+      rexel forgets it and stops its ssh forward. Run
+      `M-x cm/rexel-connect-hosts` to connect again.
     - To turn it off on a machine, set `cm/rexel-connect-at-startup` to `nil`
       in `local-settings.el`.
-  - Rex knows the desktop only by `ssh://jim@godlike-omarchy/run/user/1000/rex/server.sock`
-    and its Tailscale twin. rexel missed it for two reasons, both fixed in
-    `init.el`:
-    - `cm/rexel--ssh-hosts-json`: this Rex nests each host's label and
-      endpoints under `host` in `rex hosts list --json`, and rexel read them
-      from the top level, so it found no host at all.
-    - The `cm/rexel--ssh-*` functions: rexel dials only sockets and http(s).
-      Each `ssh://[USER@]HOST[:PORT]/SOCKET` address now stands for a local
-      socket, `$XDG_RUNTIME_DIR/rexel-ssh/<emacs pid>-<hash>.sock`. An
-      `ssh -N -L local:remote` forward serves it, with Rex's own ssh options.
-      An address without `/SOCKET` is still left out; Rex itself runs `rex` on
-      the host to find that one.
-    - The pid in the socket path matters. Without it, two Emacs instances
-      share one path, and one Emacs starting or ending a tunnel deletes the
-      other's socket file while that Emacs's ssh keeps running. Its
-      connections keep working until something has to redial, which then
-      fails. A batch test did exactly this to the running Emacs on
-      2026-11-28.
-    - Once rexel dials one of a host's tunnels, the tunnels to the host's
-      other addresses are stopped, so each host keeps one ssh connection.
-  - Connecting from a command waits up to 20 seconds for the forward,
-    showing `rexel: ssh to jim@godlike-omarchy...`. The forwards are tried in
-    order, and the error quotes ssh's last line.
-  - Reconnecting never waits, because rexel redials from timers. A forward
-    that is down is restarted in the background, and rexel's backoff
-    (1, 2, 4 … 30 s) dials again.
-  - ssh runs with `BatchMode=yes` and never prompts, so the host key must be
-    in `known_hosts` and the key must work without a passphrase prompt.
-  - A forward runs until ssh exits (a dead link is noticed within 45 s) or
-    Emacs exits. Its output is in the hidden buffer ` *rexel-ssh <emacs pid>-<hash>*`.
-  - **Trap:** this advises four rexel internals: `rexel--rex-json`,
-    `rexel--normalize-endpoint`, `rexel--connect` and `rexel--ws-open`. After
-    a rexel update, check that `(rexel--hosts)` still lists `desktop` with
-    a `rexel-ssh/` socket.
-  - Both gaps are reported upstream:
-    - [dakra/rexel#9](https://github.com/dakra/rexel/pull/9) is a pull
-      request with the fix for the nested host list, from the fork
-      `corruptmemory/rexel`. Once it is merged and straight pulls it,
-      `cm/rexel--ssh-hosts-json` does nothing and can go.
-    - [dakra/rexel#10](https://github.com/dakra/rexel/issues/10) asks for
-      `ssh://` support and offers a pull request. If dakra wants one, the
-      `cm/rexel--ssh-*` advice is the starting point.
+  - Until 2026-11-30, `init.el` carried its own ssh forwards and a fix for the
+    nested `rex hosts list --json`, as advice on four rexel internals. Both
+    gaps were reported upstream
+    ([dakra/rexel#9](https://github.com/dakra/rexel/pull/9),
+    [#10](https://github.com/dakra/rexel/issues/10)), fixed in rexel 0.7.0,
+    and the advice was removed. **Trap:** a checkout of this config from
+    before then breaks rexel 0.7.0. Its advice unwraps each host from
+    `host`, where 0.7.0 looks for it, so every other machine disappears.
+    Pull the config together with rexel.
 - **Shell integration (optional, not set up):** prompt navigation
   (`C-c M-n` / `C-c M-p`) in block buffers needs ghostel's fish script
   sourced under Rex, because the Rex server starts those shells, not ghostel.
@@ -311,8 +291,9 @@ rexel needs:
 - websocket 1.15 or later. The installed clone, `straight/repos/emacs-websocket`,
   says `;; Version: 1.16`. Its `websocket-version` variable still says
   "1.12"; ignore it.
-- Rex 0.1.0-preview.20 or later. The CLI here is `0.1.0-snapshot.2714` and the
-  server `0.1.0-snapshot.2696` (API revision 27).
+- Rex 0.1.0-preview.25 or later: rexel 0.7.0 speaks control API revision 24.
+  On the desktop on 2026-11-30 the CLI was `0.1.0-snapshot.2808` and the
+  server `0.1.0-snapshot.2755` (API revision 28).
 
 `rexel-block-buffers` is not autoloaded, so code that calls it before rexel
 loads must `(require 'rexel)` first, as `cm/rexel-agent-buffer` does.
@@ -326,29 +307,16 @@ Verified in batch on 2026-11-28:
 - `cm/rexel-push` into a throwaway session (`rexel-test`, killed afterwards)
   ran `echo rexel-push-(math 6 \* 7)`, which printed `rexel-push-42`.
 
-Verified in batch on 2026-11-28, ssh hosts (listing sessions only; nothing
-attached on the desktop):
-- `(rexel--hosts)` gave this machine plus `desktop`, with one `rexel-ssh/`
-  socket for each of its two addresses.
-- `desktop` connected over ssh and listed `home` and `beacon`, as
-  `rex -S desktop ls` did.
-- A test host on this machine's own server, over `ssh://jim@localhost/…`,
-  was used to attach a throwaway session (killed afterwards). Its ssh process
-  was then killed, and rexel reconnected by itself in about a second.
-- A host that doesn't resolve failed at once, quoting ssh's "Could not resolve
-  hostname".
-- rexel's dial of a forward that is down returned in under 0.01 s and started
-  ssh for the next try.
-- `cm/rexel-connect-hosts` returned in 0.04 s and started ssh to both of the
-  desktop's addresses plus an extra host that can't be reached.
-  - This machine and the desktop both connected, and only the
-    `godlike-omarchy` tunnel kept running.
-  - The extra host was named in a message.
-  - A second call added nothing.
+Verified live on 2026-11-30 on the desktop (rexel 0.7.0), after the old
+advice was removed from the running Emacs:
+- `(rexel--hosts)` gave this machine plus `laptop`, with both of its
+  `ssh://` addresses. With the advice still in place it gave only this
+  machine.
+- `cm/rexel-connect-hosts` connected to the laptop through one ssh process,
+  over `ssh://nomad-artix/…`, and rexel said `rexel: connected to laptop`.
+- `session.list` over that connection gave `home`, as `rex -S laptop ls` did.
 
 Verified live by Jim on 2026-11-28:
-- After a restart, the startup connect reached both this machine and the
-  desktop, through one ssh process.
 - `C-c C-r y` pasted a screenshot into Claude Code twice: in a block on this
   machine, where rexel typed the `/tmp` path, and in the desktop's `beacon`
   session, where the file was uploaded first. Both arrived as `[Image #N]`.

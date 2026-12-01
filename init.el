@@ -1196,6 +1196,28 @@ message, by rexel or here."
                    (error (message "rexel: connecting at startup: %s"
                                    (error-message-string err)))))))))
 
+;; Attaching to a session, or making a new one, shows its block in the
+;; selected window, in place of what was there, as C-x p t already does;
+;; split afterwards if wanted.  A block already on screen is selected where
+;; it is.  New tabs and splits keep rexel's own placement: they go through
+;; `rexel--show-new-blocks', not `rexel--pop-to-block'.  Every caller of
+;; `rexel--pop-to-block' that passes no action shows an existing block:
+;; attach, a new session, a tab picked from the attach list, and
+;; `rexel-undo-close'.
+(defconst cm/rexel--here-action
+  '((display-buffer-reuse-window display-buffer-same-window)
+    (inhibit-same-window . nil) (category . comint))
+  "Display action for a block shown by attaching to its session.")
+
+(defun cm/rexel--show-block-here (args)
+  "Return ARGS of `rexel--pop-to-block' with the action defaulting to this window.
+ARGS are CONN, BID and ACTION; a nil ACTION becomes `cm/rexel--here-action'."
+  (pcase-let ((`(,conn ,bid ,action) args))
+    (list conn bid (or action cm/rexel--here-action))))
+
+(with-eval-after-load 'rexel
+  (advice-add 'rexel--pop-to-block :filter-args #'cm/rexel--show-block-here))
+
 ;; Pickers with previews: C-c C-r r lists every block, grouped by session,
 ;; plus the server's other sessions; C-c C-r t rebuilds the windows from a
 ;; tab's layout.  The mode adds the blocks to `consult-buffer' (narrow key x)
@@ -1256,6 +1278,111 @@ in a review's overview the default asks the agent to answer the review."
   ;; /tmp and rexel types its path, after uploading it to a remote block's
   ;; machine.  Claude Code makes a pasted image path an [Image #N].
   (keymap-set rexel-prefix-map "y" #'yank-media))
+
+;;;; Desktop notifications from terminal programs.
+;; ghostel tracks what a program reports about itself (Rex reports it for
+;; the agents it recognizes, Claude Code and Codex among them).  When a
+;; status enters one of `ghostel-status-notify-states' (blocked, done,
+;; error) in a terminal you are not looking at, ghostel runs
+;; `ghostel-notification-functions'; its default handler shows the message
+;; in the echo area.  `cm/ghostel-desktop-notify' adds a desktop
+;; notification naming the Rex session and tab, the program and its state.
+;; Clicking it shows the terminal in Emacs and, under Hyprland, focuses the
+;; Emacs window, switching to its workspace.  A terminal's newer
+;; notification replaces its older one.
+(defvar-local cm/ghostel-notify--id nil
+  "ID of this terminal's last desktop notification, which the next replaces.")
+
+(defconst cm/ghostel-notify-app-names
+  '(("claude-code" . "Claude Code") ("codex" . "Codex"))
+  "Display names of the apps that report program status, keyed by app.")
+
+(defun cm/ghostel-notify--where ()
+  "Return this terminal's Rex session, server and tab, else its buffer name."
+  (if (and (fboundp 'rexel-block-p) (rexel-block-p) (rexel-session-label))
+      (let ((host (rexel-host))
+            (tab (bound-and-true-p rexel--block-name)))
+        (concat (rexel-session-label)
+                (and host (concat "@" host))
+                (and tab (concat ", tab " tab))))
+    (buffer-name)))
+
+(defun cm/ghostel-notify--state (record)
+  "Return the state of program status RECORD in words, or nil.
+Only states of `ghostel-status-notify-states' have words."
+  (when (memq (plist-get record :state) ghostel-status-notify-states)
+    (pcase (plist-get record :state)
+      ('done "finished")
+      ('error "failed")
+      ('blocked (pcase (plist-get record :kind)
+                  ('permission "needs permission")
+                  ('question "has a question")
+                  ('auth "needs to sign in")
+                  (_ "needs input")))
+      (state (symbol-name state)))))
+
+(defun cm/ghostel-desktop-notify (title body)
+  "Send a desktop notification for TITLE and BODY from this terminal.
+For `ghostel-notification-functions': TITLE is the program's title or
+app, BODY its message, else its state.  The summary names the terminal,
+the program and the state of its newest status record; BODY follows
+unless it only repeats the state.  Clicking the notification runs
+`cm/ghostel-notify-show'."
+  (require 'notifications)
+  (require 'xml)                        ; `xml-escape-string' isn't autoloaded
+  (let* ((buffer (current-buffer))
+         (record (cdar (bound-and-true-p ghostel-program-status)))
+         (state (cm/ghostel-notify--state record))
+         (app (cond ((assoc title cm/ghostel-notify-app-names)
+                     (cdr (assoc title cm/ghostel-notify-app-names)))
+                    ((not (string-empty-p title)) title)))
+         (what (string-join (delq nil (list app state)) " "))
+         (summary (if (string-empty-p what)
+                      (cm/ghostel-notify--where)
+                    (format "%s: %s" (cm/ghostel-notify--where) what)))
+         (repeat (and state
+                      (if-let* ((kind (plist-get record :kind)))
+                          (format "%s: %s" (plist-get record :state) kind)
+                        (symbol-name (plist-get record :state))))))
+    (setq cm/ghostel-notify--id
+          (notifications-notify
+           :app-name "Emacs"
+           :title summary
+           :body (xml-escape-string (if (equal body repeat) "" body))
+           :replaces-id cm/ghostel-notify--id
+           :actions '("default" "Show")
+           :on-action (lambda (_id _key) (cm/ghostel-notify-show buffer))))))
+
+(defun cm/hyprland-focus-frame (frame)
+  "Ask Hyprland to focus FRAME's window, switching to its workspace.
+Do nothing outside Hyprland or when the window is not found."
+  (when (and (getenv "HYPRLAND_INSTANCE_SIGNATURE") (executable-find "hyprctl"))
+    (let* ((clients (ignore-errors
+                      (with-temp-buffer
+                        (when (eql 0 (call-process "hyprctl" nil t nil "clients" "-j"))
+                          (goto-char (point-min))
+                          (json-parse-buffer :object-type 'alist :array-type 'list)))))
+           (mine (seq-filter (lambda (c) (eql (alist-get 'pid c) (emacs-pid))) clients))
+           (client (or (seq-find (lambda (c)
+                                   (equal (alist-get 'title c) (frame-parameter frame 'name)))
+                                 mine)
+                       (car mine))))
+      (when client
+        (call-process "hyprctl" nil nil nil "dispatch" "focuswindow"
+                      (concat "address:" (alist-get 'address client)))))))
+
+(defun cm/ghostel-notify-show (buffer)
+  "Show terminal BUFFER, whose notification was clicked, and raise Emacs.
+A window already showing BUFFER is selected, else the selected window
+shows it."
+  (when (buffer-live-p buffer)
+    (pop-to-buffer buffer '((display-buffer-reuse-window display-buffer-same-window)
+                            (reusable-frames . t) (inhibit-same-window . nil)))
+    (select-frame-set-input-focus (selected-frame))
+    (cm/hyprland-focus-frame (selected-frame))))
+
+(with-eval-after-load 'ghostel-status
+  (add-hook 'ghostel-notification-functions #'cm/ghostel-desktop-notify t))
 
 ;;;; diff-hl — highlight uncommitted changes in the fringe.
 (use-package diff-hl

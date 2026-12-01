@@ -214,6 +214,48 @@ other machines' servers through `rex hosts` (see **Other machines** below).
   - `3` / `2`: split right or below. `c`: new tab.
   - `d`: detach (the shells keep running). `x`: close the block, which ends
     its program.
+- **Where a block opens:** attaching to a session (`M-x rexel-attach`,
+  `C-c C-r r` on a session not yet shown) or making one
+  (`M-x rexel-new-session`) shows its block in the selected window, in place
+  of what was there, as `C-x p t` does. A block already on screen is
+  selected where it is. New tabs (`C-c C-r c`, `C-x p T`) and splits keep
+  rexel's own placement.
+  - How: `cm/rexel--show-block-here`, `:filter-args` advice on
+    `rexel--pop-to-block`, gives a call without a display action
+    `cm/rexel--here-action`. Every such caller shows an existing block:
+    attach, a new session, a tab picked from the attach list,
+    `rexel-undo-close`. New tabs and splits go through
+    `rexel--show-new-blocks` instead.
+  - **Trap:** the advice is on a rexel internal. After a rexel update, check
+    that `rexel--pop-to-block` still exists and that attach still opens in
+    place.
+- **Desktop notifications:** when a program in a terminal you are not looking
+  at needs you, a desktop notification says where and what, such as
+  `emacs-again, tab 1: Claude Code finished`, with the program's message as
+  its body. Clicking it shows that terminal in Emacs and focuses the Emacs
+  window, switching to its workspace.
+  - ghostel decides when: a program status entering a state of
+    `ghostel-status-notify-states` (`blocked`, `done`, `error`) in a terminal
+    other than the one being looked at. Rex reports status for the agents it
+    recognizes, Claude Code and Codex among them. ghostel's default handler
+    still shows the echo-area message and the mode-line indicator.
+  - `cm/ghostel-desktop-notify`, on `ghostel-notification-functions`, sends
+    the notification over D-Bus (`notifications-notify`). The summary names
+    the Rex session, its server when not this machine, and the tab
+    (`rexel--block-name`), then the app (`cm/ghostel-notify-app-names`) and
+    the state in words. A terminal's newer notification replaces its older
+    one. Programs' own OSC 9 / 777 notifications go the same way.
+  - The click runs `cm/ghostel-notify-show`: `pop-to-buffer` on a window
+    already showing the terminal, else the selected window, then
+    `cm/hyprland-focus-frame`. That finds the Emacs window in
+    `hyprctl clients -j` by PID and frame title and runs
+    `hyprctl dispatch focuswindow address:…`. Outside Hyprland it only
+    raises the frame.
+  - Both machines' notification servers support actions: quickshell on the
+    desktop, mako on the laptop (checked 2026-11-30 with
+    `GetCapabilities`). If the `alert` package is ever installed,
+    `ghostel-default-notify` sends its own desktop notification too, so
+    there would be two.
 - **Killing a block buffer only lets go of the block**
   (`rexel-kill-buffer-action` is `keep`). Upstream's `close` would end the
   program, and the `C-x p p` session flip kills every buffer of the project

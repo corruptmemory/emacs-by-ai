@@ -1287,9 +1287,9 @@ in a review's overview the default asks the agent to answer the review."
 ;; `ghostel-notification-functions'; its default handler shows the message
 ;; in the echo area.  `cm/ghostel-desktop-notify' adds a desktop
 ;; notification naming the Rex session and tab, the program and its state.
-;; Clicking it shows the terminal in Emacs and, under Hyprland, focuses the
-;; Emacs window, switching to its workspace.  A terminal's newer
-;; notification replaces its older one.
+;; Clicking it shows the terminal in Emacs and asks for Emacs's attention:
+;; Hyprland marks the workspace, without switching to it.  A terminal's
+;; newer notification replaces its older one.
 (defvar-local cm/ghostel-notify--id nil
   "ID of this terminal's last desktop notification, which the next replaces.")
 
@@ -1353,33 +1353,16 @@ unless it only repeats the state.  Clicking the notification runs
            :actions '("default" "Show")
            :on-action (lambda (_id _key) (cm/ghostel-notify-show buffer))))))
 
-(defun cm/hyprland-focus-frame (frame)
-  "Ask Hyprland to focus FRAME's window, switching to its workspace.
-Do nothing outside Hyprland or when the window is not found."
-  (when (and (getenv "HYPRLAND_INSTANCE_SIGNATURE") (executable-find "hyprctl"))
-    (let* ((clients (ignore-errors
-                      (with-temp-buffer
-                        (when (eql 0 (call-process "hyprctl" nil t nil "clients" "-j"))
-                          (goto-char (point-min))
-                          (json-parse-buffer :object-type 'alist :array-type 'list)))))
-           (mine (seq-filter (lambda (c) (eql (alist-get 'pid c) (emacs-pid))) clients))
-           (client (or (seq-find (lambda (c)
-                                   (equal (alist-get 'title c) (frame-parameter frame 'name)))
-                                 mine)
-                       (car mine))))
-      (when client
-        (call-process "hyprctl" nil nil nil "dispatch" "focuswindow"
-                      (concat "address:" (alist-get 'address client)))))))
-
 (defun cm/ghostel-notify-show (buffer)
-  "Show terminal BUFFER, whose notification was clicked, and raise Emacs.
+  "Show terminal BUFFER, whose notification was clicked, and ask for attention.
 A window already showing BUFFER is selected, else the selected window
-shows it."
+shows it.  The frame then asks to be activated; on Wayland that cannot
+take focus, so Hyprland marks the window urgent and its workspace shows
+it needs attention."
   (when (buffer-live-p buffer)
     (pop-to-buffer buffer '((display-buffer-reuse-window display-buffer-same-window)
                             (reusable-frames . t) (inhibit-same-window . nil)))
-    (select-frame-set-input-focus (selected-frame))
-    (cm/hyprland-focus-frame (selected-frame))))
+    (select-frame-set-input-focus (selected-frame))))
 
 (with-eval-after-load 'ghostel-status
   (add-hook 'ghostel-notification-functions #'cm/ghostel-desktop-notify t))

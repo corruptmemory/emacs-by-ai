@@ -232,8 +232,9 @@ other machines' servers through `rex hosts` (see **Other machines** below).
 - **Desktop notifications:** when a program in a terminal you are not looking
   at needs you, a desktop notification says where and what, such as
   `emacs-again, tab 1: Claude Code finished`, with the program's message as
-  its body. Clicking it shows that terminal in Emacs and focuses the Emacs
-  window, switching to its workspace.
+  its body. Clicking it shows that terminal in Emacs and marks Emacs's
+  workspace as needing attention. It doesn't switch workspaces: Jim prefers
+  to go there himself (2026-11-30).
   - ghostel decides when: a program status entering a state of
     `ghostel-status-notify-states` (`blocked`, `done`, `error`) in a terminal
     other than the one being looked at. Rex reports status for the agents it
@@ -247,10 +248,12 @@ other machines' servers through `rex hosts` (see **Other machines** below).
     one. Programs' own OSC 9 / 777 notifications go the same way.
   - The click runs `cm/ghostel-notify-show`: `pop-to-buffer` on a window
     already showing the terminal, else the selected window, then
-    `cm/hyprland-focus-frame`. That finds the Emacs window in
-    `hyprctl clients -j` by PID and frame title and runs
-    `hyprctl dispatch focuswindow address:…`. Outside Hyprland it only
-    raises the frame.
+    `select-frame-set-input-focus`. On Wayland that can't take focus; it
+    asks to be activated, and Hyprland (with `misc:focus_on_activate` off)
+    marks the window urgent instead, which the bar shows on its workspace.
+    A version that also ran `hyprctl dispatch focuswindow address:…`, to
+    switch there, worked (tested from workspace 5), but was taken out at
+    Jim's request.
   - Both machines' notification servers support actions: quickshell on the
     desktop, mako on the laptop (checked 2026-11-30 with
     `GetCapabilities`). If the `alert` package is ever installed,

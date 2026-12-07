@@ -177,7 +177,9 @@ and call `rexel-client-actions-update` to set the label and declare the
 actions on open connections. The label reaches the server in the hello,
 at the next reconnect. Requests that name a session (the health check, typing
 the connect line, a push) go through `rexel-request-in-session`, because Rex
-answers them only on a connection attached to that session.
+answers them only on a connection attached to that session; when rexel holds no
+attachment, the request attaches the connection and leaves it attached (a
+detach could overtake the next request).
 Typing into a block is two `block.event` calls, a paste and then an Enter key
 event; the terminal's `input` method needs control API revision 35 and rexel
 speaks 24.

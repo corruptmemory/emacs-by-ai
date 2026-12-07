@@ -245,10 +245,19 @@ done_
 
 # help
 setup; record emacs-1@h
-echo '[{"name":"emacs.context","description":"where Jim is","args":{}}]' > "$STUB_DIR/actions.out"
+cat > "$STUB_DIR/actions.out" <<'JSON'
+{"actions":[
+{"name":"emacs.context","description":"where Jim is","args":{}},
+{"name":"emacs.text","description":"Text of a scope","args":{"type":"object","properties":{"buffer":{"type":"string","description":"Buffer name or file path"},"scope":{"type":"string","enum":["line","paragraph","nearby"]},"lines":{"type":"integer"},"token":{"type":"string"}},"required":["token","scope"]}}]}
+JSON
 run help
 check "help usage" $([[ $OUT == *Usage* ]]; echo $?)
 check "help actions" $([[ $OUT == *emacs.context*"where Jim is"* ]]; echo $?)
+check "help required enum arg" $([[ $OUT == *$'\n'"      scope (required)  one of line|paragraph|nearby"$'\n'* ]]; echo $?)
+check "help described arg" $([[ $OUT == *$'\n'"      buffer  string  Buffer name or file path"$'\n'* ]]; echo $?)
+check "help plain arg" $([[ $OUT == *$'\n'"      lines  integer" ]]; echo $?)
+check "help hides token" $([[ $OUT != *"      token"* ]]; echo $?)
+check "help no-arg action" $([[ $OUT == *"emacs.context  where Jim is"$'\n'*"emacs.text"* ]]; echo $?)
 check "help rex argv" $(has "$STUB_DIR/calls" "-C${sep}emacs-1@h${sep}actions${sep}--json"; echo $?)
 done_
 

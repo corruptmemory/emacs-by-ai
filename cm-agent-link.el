@@ -89,7 +89,7 @@ CALLBACK receives the result and the error object, one of them nil."
   "Call METHOD with PAYLOAD, a request about session SID, on CONN.
 CALLBACK receives the result and the error object, one of them nil.
 Rex answers such requests only on a connection attached to SID, so
-rexel attaches for the time when CONN is not."
+rexel attaches CONN when it is not and leaves it attached."
   (rexel-request-in-session conn sid method payload callback))
 
 (defun cm/agent-link--connections ()

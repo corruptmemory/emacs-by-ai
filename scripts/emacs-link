@@ -404,7 +404,14 @@ cmd_help() {
     echo
     echo "Actions offered by $emacs:"
     jq -r '(if type=="array" then . else (.actions // []) end)[]
-           | "  " + (.name // "?") + "  " + ((.description // "") | gsub("\n"; " "))' "$out"
+           | "  " + (.name // "?") + "  " + ((.description // "") | gsub("\n"; " ")),
+             ((.args.properties // {}) as $p | (.args.required // []) as $r
+              | ($p | to_entries[]) | select(.key != "token") | .key as $k
+              | "      " + $k
+                + (if ($r | index($k)) then " (required)" else "" end)
+                + "  " + (if .value.enum then "one of " + (.value.enum | map(tostring) | join("|"))
+                          else (.value.type // "any") end)
+                + (if .value.description then "  " + (.value.description | gsub("\n"; " ")) else "" end))' "$out"
 }
 
 # --- main ---

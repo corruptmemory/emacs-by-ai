@@ -431,15 +431,16 @@ handed a frame, so only act on windows whose buffer has `olivetti-mode'."
   "Apply scrolling settings from `cm/mouse-profile'."
   (pcase cm/mouse-profile
     ('trackpad
-     (setq pixel-scroll-precision-use-momentum t
+     (setq pixel-scroll-precision-use-momentum nil
            pixel-scroll-precision-interpolate-page nil
            pixel-scroll-precision-interpolate-mice t
            mouse-wheel-progressive-speed nil
            mouse-wheel-tilt-scroll t
-           ;; Emacs's default horizontal direction is the reverse of X11's
-           ;; and Wayland's; under the touchpad's natural scrolling only the
-           ;; flip moves the text with the fingers (docs/agent-guide/scrolling.md).
-           mouse-wheel-flip-direction t
+           ;; Under the touchpad's natural scrolling a left swipe arrives as
+           ;; `wheel-right' in the X11 build (XWayland) but as `wheel-left'
+           ;; in the pgtk build, so only X11 needs the flip to move the text
+           ;; with the fingers (docs/agent-guide/scrolling.md).
+           mouse-wheel-flip-direction (featurep 'x)
            mouse-wheel-scroll-amount '(1 ((shift) . hscroll))
            mouse-wheel-scroll-amount-horizontal 2))
     (_

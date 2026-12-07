@@ -18,11 +18,17 @@
 ;; Speed up startup by deferring expensive file name handlers.
 (setq file-name-handler-alist nil)
 
+;; A GC pause scales with the live heap (about 38 ms here), not with the
+;; garbage collected, so a high threshold means fewer pauses, not longer
+;; ones.  Pixel scrolling allocates about 145 KB per touchpad event, so a
+;; low threshold drops frames every fraction of a second of scrolling; the
+;; idle collection moves most pauses to idle time.
 (add-hook 'emacs-startup-hook
           (lambda ()
-            (setq gc-cons-threshold (* 1000 1000 8)
+            (setq gc-cons-threshold (* 1000 1000 100)
                   gc-cons-percentage 0.1
-                  file-name-handler-alist cm/file-name-handler-alist)))
+                  file-name-handler-alist cm/file-name-handler-alist)
+            (run-with-idle-timer 1 t #'garbage-collect-maybe 10)))
 
 ;; Do not initialise the package manager.
 (setq package-enable-at-startup nil)

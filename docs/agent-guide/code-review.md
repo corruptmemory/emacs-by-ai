@@ -4,7 +4,7 @@ Added 2026-11-28. Jim reads an agent's changes as files in a codebase, not as
 a diff. **diff-review** opens each changed file itself, in its own major mode
 with eglot running, and draws the diff on top. Its comment threads live in a
 JSON file that the agent answers. **rexel** puts the agent's Rex terminal in
-an Emacs buffer beside the review, and `cm/rexel-push` types a prompt into it.
+an Emacs buffer beside the review, and `cm/agent-push` types a prompt into it.
 Both packages were three weeks old when added, so expect upstream changes.
 
 ## The agent's side: answering a review
@@ -202,7 +202,7 @@ other machines' servers through `rex hosts` (see **Other machines** below).
   Magit buffers bind `C-c C-r` themselves and keep it.
   - `r`: `consult-rexel`, blocks grouped by session, with previews.
   - `t`: a tab's layout.
-  - `p`: `cm/rexel-push`.
+  - `p`: `cm/agent-push` (also `C-c a p`), which sends to the picked linked agent.
   - `y`: `yank-media`, which pastes the clipboard's image into the block:
     - Emacs reads the clipboard itself, and ghostel saves the image as
       `/tmp/ghostel-clipboard-*.png`. rexel types that path, after uploading
@@ -269,12 +269,13 @@ other machines' servers through `rex hosts` (see **Other machines** below).
   `[Sized by another client WxH]` while Emacs doesn't own the block.
 - **Colors:** while Emacs owns a block, rexel sends the Emacs theme's colors
   to the server, so that block's programs see them.
-- **`cm/rexel-push`** pastes the text as a bracketed paste, so multi-line text
+- **`cm/agent-push`** pastes the text as a bracketed paste, so multi-line text
   stays one prompt, then sends `RET`. In a review's overview, its default
   text asks the agent to work through that review's open threads, with this
   guide's absolute path. That lets an agent in any repo find the protocol.
-  `cm/rexel-agent-buffer` decides which block receives the text: today it
-  asks when more than one is attached.
+  With linked agents it asks which one receives the text; with none, it
+  pastes into a picked Rex block. It asks first when that block's agent is
+  not running. See [ai-bridge](ai-bridge.md) for agent links.
 - **Other machines:** rexel also offers the hosts `rex hosts` knows: on the
   desktop that is `laptop`, on the laptop `desktop`.
   - `M-x rexel-attach` and `M-x rexel-new-session` ask `Rex host:` once more
@@ -341,7 +342,7 @@ rexel needs:
   server `0.1.0-snapshot.2755` (API revision 28).
 
 `rexel-block-buffers` is not autoloaded, so code that calls it before rexel
-loads must `(require 'rexel)` first, as `cm/rexel-agent-buffer` does.
+loads must `(require 'rexel)` first.
 
 Verified in batch on 2026-11-28:
 - `cm/diff-review-worktree` on a throwaway repo listed both an unpushed commit
@@ -349,8 +350,8 @@ Verified in batch on 2026-11-28:
 - A thread added and answered with the `jq` above came back as
   "1 comment, 0 open".
 - rexel listed the same four sessions as `rex ls`.
-- `cm/rexel-push` into a throwaway session (`rexel-test`, killed afterwards)
-  ran `echo rexel-push-(math 6 \* 7)`, which printed `rexel-push-42`.
+- A push into a throwaway session (`rexel-test`, killed afterwards)
+  ran `echo rexel-push-(math 6 \* 7)`, which printed `rexel-push-42`. The command was `cm/rexel-push`, now `cm/agent-push`.
 
 Verified live on 2026-11-30 on the desktop (rexel 0.7.0), after the old
 advice was removed from the running Emacs:

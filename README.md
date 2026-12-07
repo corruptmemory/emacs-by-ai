@@ -26,7 +26,7 @@ On first launch, `straight.el` bootstraps itself and installs all packages. Tree
 |----------------------|----------------------------------------------------------------------------------------------------------------|
 | `early-init.el`      | GC tuning, UI suppression, native-comp settings — runs before `init.el`                                        |
 | `init.el`            | Everything else: packages, keybindings, language configs                                                       |
-| `cm-*.el`            | Sibling libraries: AI bridge, instance registry, herdr bind, multi-root search, project TAGS, project sessions |
+| `cm-*.el`            | Sibling libraries: AI bridge, instance registry, agent links, multi-root search, project TAGS, project sessions |
 | `jai-ts-mode.el`     | Jai major mode (regex font-lock, `js-indent-line` indentation; no tree-sitter)                                 |
 | `tests/`             | ERT suites; run `./tests/run-tests.sh`                                                                         |
 | `docs/`              | `agent-guide/` (per-subsystem write-ups `CLAUDE.md` routes to), `plans/` (designs and plans), migration notes  |
@@ -149,17 +149,19 @@ Custom xref-based cross-project reference search for SQL identifiers:
 - `cm/sql-complete-object` (`C-c C-o`) — complete SQL object names from live SQLi connection
 - `cm/sql-refresh-completions` (`C-c C-l r`) — rebuild completion cache
 
-## AI writing assistant
+## Agent links
 
-File-based exchange protocol for side-by-side use with Claude Code (or any AI tool). Content and context are shared via `~/.emacs-ai/`.
+A coding agent in a Rex terminal block links to this Emacs and reads or edits what is open here. The agent side is `scripts/emacs-link` (`emacs-link --install`); links need a rexel with client actions.
 
-| Key       | Action                                               |
-|-----------|------------------------------------------------------|
-| `C-c a s` | Share buffer, region, or org subtree (`C-u`) with AI |
-| `C-c a a` | Accept/apply AI suggestion at point or region        |
-| `C-c a d` | Diff current text against AI suggestion              |
+| Key | Action |
+|---|---|
+| `C-c a l` | Link an agent's Rex block to this Emacs |
+| `C-c a a` | Pick a linked agent and show its block |
+| `C-c a p`, `C-c C-r p` | Push the region or a prompt to a linked agent |
+| `C-c a k` | Unlink an agent |
+| `C-c a L` | List the links and their health |
 
-Claude Code can also query Emacs state directly via `emacsclient -s <server> -e`:
+An agent on the same machine can also query Emacs state with `emacs-send -e`:
 
 | Function                       | Returns                                                          |
 |--------------------------------|------------------------------------------------------------------|

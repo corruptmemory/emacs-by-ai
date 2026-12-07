@@ -353,7 +353,7 @@ looking at, which may have changed since the agent read it."
 
 (defconst cm/agent-actions--buffer-property
   '(buffer . ((type . "string")
-              (description . "Buffer name or file path; default is the buffer Jim is looking at, never a terminal")))
+              (description . "Buffer name or file path; default is the buffer Jim is looking at, preferring any window on screen that is no terminal")))
   "JSON Schema property for the `buffer' argument.")
 
 (cm/agent-link-define-action

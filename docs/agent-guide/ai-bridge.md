@@ -78,8 +78,9 @@ symlinks the script into `~/.local/bin`; where `emacs-link` is not yet on
 ### Actions
 
 All actions take the token (added by `emacs-link call`). `buffer` is a buffer
-name or file path and defaults to the buffer Jim is looking at, never a
-terminal; `edit` requires it.
+name or file path and defaults to the buffer Jim is looking at, preferring
+any window on screen that is no terminal, so it is a terminal only when
+nothing else is shown; `edit` requires it.
 
 | Action | Arguments | Result |
 |---|---|---|

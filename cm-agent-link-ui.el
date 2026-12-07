@@ -341,8 +341,8 @@ The list is rendered again when the answers arrive."
     (dolist (link cm/agent-link--links)
       (when-let* ((conn (cm/agent-link--conn-for-host (cm/agent-link-host link))))
         (condition-case err
-            (cm/agent-link--request
-             conn "block.method"
+            (cm/agent-link--session-request
+             conn (cm/agent-link-session-id link) "block.method"
              `((session_id . ,(cm/agent-link-session-id link))
                (block_id . ,(cm/agent-link-block-id link))
                (method . "program_status"))

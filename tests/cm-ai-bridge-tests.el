@@ -1,6 +1,7 @@
 ;;; cm-ai-bridge-tests.el --- Tests for cm-ai-bridge  -*- lexical-binding: t; -*-
 ;;; Code:
 (require 'ert)
+(require 'cl-lib)
 (require 'cm-ai-bridge)
 
 (ert-deftest cm/ai-pkg-shape ()
@@ -73,6 +74,94 @@
           (with-current-buffer term (cm-ai-t-term-mode))
           (set-window-buffer (selected-window) term)
           (should (eq (cm/ai--resolve-buffer nil) term)))
+      (kill-buffer term))))
+
+(defun cm/ai-test--with-fake-frames (frames thunk)
+  "Call THUNK with the fake FRAMES listed after the real frames.
+Each of FRAMES is (FRAME VISIBLE PARENT WINDOWS): FRAME a symbol,
+VISIBLE what `frame-visible-p' answers for it, PARENT its `parent-frame'
+parameter, and WINDOWS a list of (WINDOW BUFFER USE-TIME), WINDOW a
+symbol.  Batch Emacs cannot make frames, so these stand in for them."
+  (let* ((real-frame-list (symbol-function 'frame-list))
+         (real-visible (symbol-function 'frame-visible-p))
+         (real-parameter (symbol-function 'frame-parameter))
+         (real-window-list (symbol-function 'window-list))
+         (real-window-buffer (symbol-function 'window-buffer))
+         (real-use-time (symbol-function 'window-use-time))
+         (windows (apply #'append (mapcar (lambda (frame) (nth 3 frame)) frames))))
+    (cl-letf (((symbol-function 'frame-list)
+               (lambda () (append (funcall real-frame-list) (mapcar #'car frames))))
+              ((symbol-function 'frame-visible-p)
+               (lambda (frame)
+                 (if-let* ((fake (assq frame frames)))
+                     (nth 1 fake)
+                   (funcall real-visible frame))))
+              ((symbol-function 'frame-parameter)
+               (lambda (frame parameter)
+                 (if-let* ((fake (assq frame frames)))
+                     (and (eq parameter 'parent-frame) (nth 2 fake))
+                   (funcall real-parameter frame parameter))))
+              ((symbol-function 'window-list)
+               (lambda (&optional frame minibuf window)
+                 (if-let* ((fake (assq frame frames)))
+                     (mapcar #'car (nth 3 fake))
+                   (funcall real-window-list frame minibuf window))))
+              ((symbol-function 'window-buffer)
+               (lambda (&optional window)
+                 (if-let* ((fake (assq window windows)))
+                     (nth 1 fake)
+                   (funcall real-window-buffer window))))
+              ((symbol-function 'window-use-time)
+               (lambda (&optional window)
+                 (if-let* ((fake (assq window windows)))
+                     (nth 2 fake)
+                   (funcall real-use-time window)))))
+      (funcall thunk))))
+
+(ert-deftest cm/ai-editing-buffer-skips-hidden-and-child-frames ()
+  "Windows of invisible, iconified and child frames are not where Jim looks."
+  (let ((file (generate-new-buffer "cm-ai-t-hidden-file"))
+        (popup (generate-new-buffer "cm-ai-t-popup"))
+        (term (generate-new-buffer "cm-ai-t-term")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (with-current-buffer term (cm-ai-t-term-mode))
+          (set-window-buffer (selected-window) term)
+          (cm/ai-test--with-fake-frames
+           `((hidden nil nil ((hidden-win ,file ,most-positive-fixnum)))
+             (iconified icon nil ((icon-win ,file ,most-positive-fixnum)))
+             (child t ,(selected-frame) ((child-win ,popup ,most-positive-fixnum))))
+           (lambda () (should (eq (cm/ai--editing-buffer) term)))))
+      (kill-buffer file)
+      (kill-buffer popup)
+      (kill-buffer term))))
+
+(ert-deftest cm/ai-editing-buffer-latest-window-across-frames ()
+  "The most recently used non-terminal window wins, whichever frame shows it."
+  (let ((near (generate-new-buffer "cm-ai-t-near"))
+        (far (generate-new-buffer "cm-ai-t-far"))
+        (term (generate-new-buffer "cm-ai-t-term")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (with-current-buffer term (cm-ai-t-term-mode))
+          (let* ((w1 (selected-window))
+                 (w2 (split-window)))
+            (set-window-buffer w1 near)
+            (set-window-buffer w2 term)
+            (select-window w1)
+            (select-window w2)
+            (let ((used (window-use-time w1)))
+              (cm/ai-test--with-fake-frames
+               `((other t nil ((far-win ,far ,(1+ used))
+                               (term-win ,term ,most-positive-fixnum))))
+               (lambda () (should (eq (cm/ai--editing-buffer) far))))
+              (cm/ai-test--with-fake-frames
+               `((other t nil ((far-win ,far ,(1- used)))))
+               (lambda () (should (eq (cm/ai--editing-buffer) near)))))))
+      (kill-buffer near)
+      (kill-buffer far)
       (kill-buffer term))))
 
 (ert-deftest cm/ai-pkg-ref-writes-file ()

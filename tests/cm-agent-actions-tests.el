@@ -128,6 +128,42 @@
               (kill-buffer (alist-get 'review_buffer r))))
         (kill-buffer buf)))))
 
+(ert-deftest cm/agent-actions-edit-needs-buffer ()
+  "An edit names its buffer: the schema requires it and the action checks it."
+  (cm/agent-actions-test--with
+    (let ((schema (plist-get (seq-find (lambda (action)
+                                         (equal (plist-get action :name) "emacs.edit"))
+                                       cm/agent-link--actions)
+                             :args)))
+      (should (seq-contains-p (alist-get 'required schema) "buffer")))
+    (let* ((shown (window-buffer (selected-window)))
+           (before (with-current-buffer shown (buffer-string)))
+           (tick (with-current-buffer shown (buffer-chars-modified-tick))))
+      (dolist (args `(((tick . ,tick) (text . "replaced\n"))
+                      ((buffer . "") (tick . ,tick) (text . "replaced\n"))
+                      ((buffer . 7) (tick . ,tick) (text . "replaced\n"))))
+        (should (equal (cm/agent-actions-test--code
+                        (cm/agent-actions-test--call link "edit" args))
+                       "bad_args")))
+      (should (equal (with-current-buffer shown (buffer-string)) before)))))
+
+(ert-deftest cm/agent-actions-visible-shown-frames-only ()
+  "Only windows of visible frames that are not child frames are listed."
+  (cm/agent-actions-test--with
+    (cl-flet ((listed ()
+                (length (alist-get 'windows (cm/agent-actions-test--call
+                                             link "visible" nil)))))
+      (should (= (listed) (length (window-list nil 'never))))
+      (let ((real (symbol-function 'frame-parameter)))
+        (cl-letf (((symbol-function 'frame-parameter)
+                   (lambda (frame parameter)
+                     (if (eq parameter 'parent-frame)
+                         'a-parent
+                       (funcall real frame parameter)))))
+          (should (= (listed) 0))))
+      (cl-letf (((symbol-function 'frame-visible-p) (lambda (_frame) 'icon)))
+        (should (= (listed) 0))))))
+
 (ert-deftest cm/agent-actions-directory-cap ()
   (cm/agent-actions-test--with
     (let ((dir (make-temp-file "cm-aa-dir" t)))

@@ -78,24 +78,30 @@ Any signal is converted to an `error' package instead of propagating."
        (provided-mode-derived-p
         (buffer-local-value 'major-mode buffer) 'ghostel-mode)))
 
+(defun cm/ai--shown-frame-p (frame)
+  "Return non-nil when FRAME is on screen: visible, and not a child frame.
+An invisible or iconified frame, or a child frame such as a popup's,
+does not show what Jim is looking at."
+  (and (eq (frame-visible-p frame) t)
+       (not (frame-parameter frame 'parent-frame))))
+
 (defun cm/ai--editing-buffer ()
   "Return the buffer Jim is looking at, skipping terminal buffers.
 That is the selected window's buffer unless it is a terminal, else the
-buffer of the most recently used window showing a non-terminal buffer
-\(the selected frame's windows first, then other frames'), else the
-selected window's buffer."
+buffer of the most recently used window, on any frame that is on screen
+\(see `cm/ai--shown-frame-p'), that shows a non-terminal buffer, else
+the selected window's buffer."
   (let ((selected (window-buffer (selected-window))))
     (if (not (cm/ai--terminal-buffer-p selected))
         selected
-      (let* ((frames (cons (selected-frame) (delq (selected-frame) (frame-list))))
-             (found nil))
-        (while (and frames (not found))
-          (setq found
-                (seq-find (lambda (win)
-                            (not (cm/ai--terminal-buffer-p (window-buffer win))))
-                          (sort (window-list (pop frames) 'never)
-                                (lambda (a b)
-                                  (> (window-use-time a) (window-use-time b)))))))
+      (let ((found nil))
+        (dolist (frame (frame-list))
+          (when (cm/ai--shown-frame-p frame)
+            (dolist (win (window-list frame 'never))
+              (when (and (not (cm/ai--terminal-buffer-p (window-buffer win)))
+                         (or (null found)
+                             (> (window-use-time win) (window-use-time found))))
+                (setq found win)))))
         (if found (window-buffer found) selected)))))
 
 (defun cm/ai--resolve-buffer (target)

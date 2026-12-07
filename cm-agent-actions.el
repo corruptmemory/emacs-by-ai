@@ -82,23 +82,26 @@ a string signals `bad_args'."
       (tick . ,(buffer-chars-modified-tick)))))
 
 (defun cm/agent-actions--visible (_link _args)
-  "Return the buffers shown in the visible windows of all frames."
+  "Return the buffers shown in the windows of the frames on screen.
+Those are the visible frames that are not child frames, see
+`cm/ai--shown-frame-p'."
   (let (windows)
     (walk-windows
      (lambda (win)
-       (with-current-buffer (window-buffer win)
-         (push `((buffer . ,(buffer-name))
-                 (file . ,(cm/agent-actions--string-or-null (buffer-file-name)))
-                 (mode . ,(symbol-name major-mode))
-                 (modified . ,(cm/agent-actions--bool (buffer-modified-p)))
-                 (selected . ,(cm/agent-actions--bool (eq win (selected-window))))
-                 (terminal . ,(cm/agent-actions--bool
-                               (cm/ai--terminal-buffer-p (current-buffer))))
-                 (start_line . ,(line-number-at-pos (window-start win) t))
-                 (end_line . ,(line-number-at-pos (window-end win t) t))
-                 (point_line . ,(line-number-at-pos (window-point win) t)))
-               windows)))
-     nil t)
+       (when (cm/ai--shown-frame-p (window-frame win))
+         (with-current-buffer (window-buffer win)
+           (push `((buffer . ,(buffer-name))
+                   (file . ,(cm/agent-actions--string-or-null (buffer-file-name)))
+                   (mode . ,(symbol-name major-mode))
+                   (modified . ,(cm/agent-actions--bool (buffer-modified-p)))
+                   (selected . ,(cm/agent-actions--bool (eq win (selected-window))))
+                   (terminal . ,(cm/agent-actions--bool
+                                 (cm/ai--terminal-buffer-p (current-buffer))))
+                   (start_line . ,(line-number-at-pos (window-start win) t))
+                   (end_line . ,(line-number-at-pos (window-end win t) t))
+                   (point_line . ,(line-number-at-pos (window-point win) t)))
+                 windows))))
+     nil 'visible)
     `((windows . ,(vconcat (nreverse windows))))))
 
 ;;;; text, content
@@ -292,8 +295,14 @@ Signal `bad_args' when it is not a directory."
 ;;;; edit, eval
 
 (defun cm/agent-actions--edit (_link args)
-  "Apply ARGS' `text' to the buffer ARGS names through the review gate."
-  (let* ((buf (cm/agent-actions--buffer args))
+  "Apply ARGS' `text' to the buffer ARGS names through the review gate.
+ARGS must name the buffer: an edit never defaults to the buffer Jim is
+looking at, which may have changed since the agent read it."
+  (let* ((_ (cm/agent-link--arg args 'buffer
+                                (lambda (name)
+                                  (and (stringp name) (not (string-empty-p name))))
+                                "a buffer name or file path"))
+         (buf (cm/agent-actions--buffer args))
          (tick (cm/agent-link--arg args 'tick #'integerp "an integer"))
          (text (cm/agent-link--arg args 'text #'stringp "a string"))
          (review (pcase (or (alist-get 'review args) "auto")
@@ -354,7 +363,7 @@ Signal `bad_args' when it is not a directory."
 
 (cm/agent-link-define-action
  "visible" "Visible buffers"
- "The buffers in the visible windows of every frame, with their first, last and point lines."
+ "The buffers in the windows of every visible frame (popup child frames excluded), with their first, last and point lines."
  nil nil #'cm/agent-actions--visible)
 
 (cm/agent-link-define-action
@@ -388,12 +397,12 @@ Signal `bad_args' when it is not a directory."
 (cm/agent-link-define-action
  "edit" "Replace buffer text"
  "Replace a buffer's whole text through Jim's review gate; the tick must match the one last read."
- (list cm/agent-actions--buffer-property
+ (list '(buffer . ((type . "string") (description . "Buffer name or file path")))
        '(tick . ((type . "integer")))
        '(text . ((type . "string")))
        '(staged . ((type . "string") (description . "ID of a staged text, instead of text")))
        '(review . ((type . "string") (enum . ["auto" "force" "skip"]))))
- '(tick) #'cm/agent-actions--edit)
+ '(buffer tick) #'cm/agent-actions--edit)
 
 (cm/agent-link-define-action
  "eval" "Evaluate elisp"

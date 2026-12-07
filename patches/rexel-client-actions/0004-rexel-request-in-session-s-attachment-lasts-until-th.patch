@@ -1,0 +1,78 @@
+From 9b17a5a58f861097ea2e75aa1cfc368aa33fe880 Mon Sep 17 00:00:00 2001
+From: Jim Powers <jim@corruptmemory.com>
+Date: Mon, 7 Dec 2026 14:55:54 -0500
+Subject: [PATCH 4/4] rexel-request-in-session's attachment lasts until the
+ connection closes
+
+rexel-detach needs a block buffer and cannot end such an attachment, so
+the docstring, the README and the changelog say the connection's close
+ends it.  The README's client-action functions table is aligned again
+and the changelog entry wrapped.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Mr91fPr9Ev1sKZGwV57WSL
+---
+ CHANGELOG.md  |  3 ++-
+ README.org    | 16 ++++++++--------
+ lisp/rexel.el |  4 ++--
+ 3 files changed, 12 insertions(+), 11 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index db48459..47d9773 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -16,7 +16,8 @@ All notable changes to this project will be documented in this file.
+ - Functions for packages that offer actions: `rexel-connections`,
+   `rexel-connection-host`, `rexel-connection-ready-p`, `rexel-request`,
+   `rexel-request-in-session` (a session request on a connection that may
+-  not be attached; it attaches and stays attached), `rexel-block-location` and `rexel-show-block`.
++  not be attached; it attaches and stays attached until the connection
++  closes), `rexel-block-location` and `rexel-show-block`.
+ 
+ ### Changed
+ - `rexel-block-buffer` takes an optional connection, and with it finds
+diff --git a/README.org b/README.org
+index 890f850..af48fdf 100644
+--- a/README.org
++++ b/README.org
+@@ -671,14 +671,14 @@ declared last when told of none.
+ A package that offers actions reaches the servers with the functions
+ below; CONN is a connection.
+ 
+-| Function                                       | Returns                                                                                                                               |
+-|------------------------------------------------+---------------------------------------------------------------------------------------------------------------------------------------|
+-| =(rexel-connections)=                          | The open connections the servers have welcomed.                                                                                       |
+-| =(rexel-connection-host CONN)=                 | The label of CONN's server, as =rexel-host= gives it.                                                                                 |
+-| =(rexel-connection-ready-p CONN)=              | Non-nil while CONN is open and welcomed.                                                                                              |
+-| =(rexel-request CONN METHOD PAYLOAD CALLBACK)= | Calls METHOD of Rex's control API; CALLBACK receives the result and the error, one of them =nil=.                                     |
+-| =(rexel-request-in-session CONN SID METHOD PAYLOAD CALLBACK)= | Like =rexel-request= for a request about session SID, which the server takes only from an attached connection; attaches CONN if needed and leaves it attached. |
+-| =(rexel-show-block CONN SESSION-ID BLOCK-ID)=  | Shows the block in the selected window, attaching CONN to its session first if needed; returns the buffer, or =nil= when it attaches. |
++| Function                                                      | Returns                                                                                                                                                                                    |
++|---------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
++| =(rexel-connections)=                                         | The open connections the servers have welcomed.                                                                                                                                            |
++| =(rexel-connection-host CONN)=                                | The label of CONN's server, as =rexel-host= gives it.                                                                                                                                      |
++| =(rexel-connection-ready-p CONN)=                             | Non-nil while CONN is open and welcomed.                                                                                                                                                   |
++| =(rexel-request CONN METHOD PAYLOAD CALLBACK)=                | Calls METHOD of Rex's control API; CALLBACK receives the result and the error, one of them =nil=.                                                                                          |
++| =(rexel-request-in-session CONN SID METHOD PAYLOAD CALLBACK)= | Like =rexel-request= for a request about session SID, which the server takes only from an attached connection; attaches CONN if needed and leaves it attached until the connection closes. |
++| =(rexel-show-block CONN SESSION-ID BLOCK-ID)=                 | Shows the block in the selected window, attaching CONN to its session first if needed; returns the buffer, or =nil= when it attaches.                                                      |
+ 
+ * Customization
+ 
+diff --git a/lisp/rexel.el b/lisp/rexel.el
+index 46c7841..aaf7ff9 100644
+--- a/lisp/rexel.el
++++ b/lisp/rexel.el
+@@ -2856,8 +2856,8 @@ CALLBACK receives the result and the error object as with
+ attached to the session, so when rexel holds no attachment of SID on
+ CONN this sends `session.attach' first and leaves CONN attached: a
+ detach could overtake a request sent after it.  The attachment lasts
+-until the connection drops or `rexel-detach'.  When the attach fails,
+-CALLBACK gets that error and METHOD is not sent."
++until the connection closes.  When the attach fails, CALLBACK gets that
++error and METHOD is not sent."
+   (if (or (assoc sid (rexel--conn-sessions conn))
+           (member sid (rexel--conn-attaching conn)))
+       (rexel--request conn method payload callback)
+-- 
+2.55.0.wd40
+

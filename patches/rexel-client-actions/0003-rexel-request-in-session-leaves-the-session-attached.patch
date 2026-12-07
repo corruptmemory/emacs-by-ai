@@ -1,0 +1,138 @@
+From 39b0b4496ec1ddc5f932489e01d71156acafd6a2 Mon Sep 17 00:00:00 2001
+From: Jim Powers <jim@corruptmemory.com>
+Date: Mon, 7 Dec 2026 14:23:00 -0500
+Subject: [PATCH 3/4] rexel-request-in-session leaves the session attached
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Mr91fPr9Ev1sKZGwV57WSL
+---
+ CHANGELOG.md       |  2 +-
+ README.org         |  2 +-
+ lisp/rexel.el      | 19 ++++++-------------
+ test/rexel-test.el | 25 +++++++------------------
+ 4 files changed, 15 insertions(+), 33 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index dc135bd..db48459 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -16,7 +16,7 @@ All notable changes to this project will be documented in this file.
+ - Functions for packages that offer actions: `rexel-connections`,
+   `rexel-connection-host`, `rexel-connection-ready-p`, `rexel-request`,
+   `rexel-request-in-session` (a session request on a connection that may
+-  not be attached; it attaches for the time), `rexel-block-location` and `rexel-show-block`.
++  not be attached; it attaches and stays attached), `rexel-block-location` and `rexel-show-block`.
+ 
+ ### Changed
+ - `rexel-block-buffer` takes an optional connection, and with it finds
+diff --git a/README.org b/README.org
+index a37e604..890f850 100644
+--- a/README.org
++++ b/README.org
+@@ -677,7 +677,7 @@ below; CONN is a connection.
+ | =(rexel-connection-host CONN)=                 | The label of CONN's server, as =rexel-host= gives it.                                                                                 |
+ | =(rexel-connection-ready-p CONN)=              | Non-nil while CONN is open and welcomed.                                                                                              |
+ | =(rexel-request CONN METHOD PAYLOAD CALLBACK)= | Calls METHOD of Rex's control API; CALLBACK receives the result and the error, one of them =nil=.                                     |
+-| =(rexel-request-in-session CONN SID METHOD PAYLOAD CALLBACK)= | Like =rexel-request= for a request about session SID, which the server takes only from an attached connection; attaches CONN for the time if needed. |
++| =(rexel-request-in-session CONN SID METHOD PAYLOAD CALLBACK)= | Like =rexel-request= for a request about session SID, which the server takes only from an attached connection; attaches CONN if needed and leaves it attached. |
+ | =(rexel-show-block CONN SESSION-ID BLOCK-ID)=  | Shows the block in the selected window, attaching CONN to its session first if needed; returns the buffer, or =nil= when it attaches. |
+ 
+ * Customization
+diff --git a/lisp/rexel.el b/lisp/rexel.el
+index ceb7d96..46c7841 100644
+--- a/lisp/rexel.el
++++ b/lisp/rexel.el
+@@ -2853,10 +2853,11 @@ when the connection drops is not called."
+   "Call METHOD with PAYLOAD, a request about session SID, on CONN.
+ CALLBACK receives the result and the error object as with
+ `rexel-request'.  The server takes such requests only from a connection
+-attached to the session, so when CONN is not attached to SID it attaches
+-for the time and detaches after the answer, unless rexel itself has
+-attached SID meanwhile.  When the attach fails, CALLBACK gets that error
+-and METHOD is not sent."
++attached to the session, so when rexel holds no attachment of SID on
++CONN this sends `session.attach' first and leaves CONN attached: a
++detach could overtake a request sent after it.  The attachment lasts
++until the connection drops or `rexel-detach'.  When the attach fails,
++CALLBACK gets that error and METHOD is not sent."
+   (if (or (assoc sid (rexel--conn-sessions conn))
+           (member sid (rexel--conn-attaching conn)))
+       (rexel--request conn method payload callback)
+@@ -2870,15 +2871,7 @@ and METHOD is not sent."
+        (lambda (_attached err)
+          (if err
+              (funcall finish nil err)
+-           (rexel--request
+-            conn method payload
+-            (lambda (result err)
+-              ;; A detach can overtake a request sent before it, so it
+-              ;; goes out only once METHOD has been answered.
+-              (unless (or (assoc sid (rexel--conn-sessions conn))
+-                          (not (rexel--ready-p conn)))
+-                (rexel--request conn "session.detach" `((session_id . ,sid))))
+-              (funcall finish result err)))))))))
++           (rexel--request conn method payload finish)))))))
+ 
+ (defun rexel-show-block (conn session-id block-id)
+   "Show block BLOCK-ID of session SESSION-ID on CONN in the selected window.
+diff --git a/test/rexel-test.el b/test/rexel-test.el
+index be8780a..65646a2 100644
+--- a/test/rexel-test.el
++++ b/test/rexel-test.el
+@@ -4305,7 +4305,7 @@ Each answer waits in `rexel-test--pending' as a callback, last first."
+     (should (equal '(("m" nil)) log))))
+ 
+ (ert-deftest rexel-test-request-in-session-unattached ()
+-  "Attach, request and detach in that order; the callback gets the answer."
++  "Attach, then request; the callback gets the answer and nothing detaches."
+   (rexel-test--with-session-requests log
+     (let (answer)
+       (rexel-request-in-session conn "s" "m" '((a . 1))
+@@ -4315,19 +4315,20 @@ Each answer waits in `rexel-test--pending' as a callback, last first."
+       (should (equal "m" (car (car log))))
+       (should-not answer)
+       (funcall (car rexel-test--pending) 'result nil)
+-      (should (equal '(("session.detach" ((session_id . "s")))) (list (car log))))
+-      (should (equal '("session.detach" "m" "session.attach") (mapcar #'car log)))
++      (should (equal '(("m" ((a . 1)))
++                       ("session.attach" ((session_id . "s"))))
++                     log))
+       (should (equal '(result nil) answer)))))
+ 
+-(ert-deftest rexel-test-request-in-session-method-error-detaches ()
+-  "A failing method still detaches, and the callback gets the error."
++(ert-deftest rexel-test-request-in-session-method-error ()
++  "A failing method gives the callback the error and sends no detach."
+   (rexel-test--with-session-requests log
+     (let (answer)
+       (rexel-request-in-session conn "s" "m" nil
+                                 (lambda (r e) (setq answer (list r e))))
+       (funcall (car rexel-test--pending) 'attached nil)
+       (funcall (car rexel-test--pending) nil '((code . "not_found")))
+-      (should (equal '("session.detach" "m" "session.attach") (mapcar #'car log)))
++      (should (equal '("m" "session.attach") (mapcar #'car log)))
+       (should (equal '(nil ((code . "not_found"))) answer)))))
+ 
+ (ert-deftest rexel-test-request-in-session-attach-error ()
+@@ -4340,18 +4341,6 @@ Each answer waits in `rexel-test--pending' as a callback, last first."
+       (should (equal '(("session.attach" ((session_id . "s")))) log))
+       (should (equal '(nil ((code . "conflict"))) answer)))))
+ 
+-(ert-deftest rexel-test-request-in-session-attached-meanwhile ()
+-  "No detach is sent when rexel attached the session during the request."
+-  (rexel-test--with-session-requests log
+-    (let (answer)
+-      (rexel-request-in-session conn "s" "m" nil
+-                                (lambda (r e) (setq answer (list r e))))
+-      (funcall (car rexel-test--pending) 'attached nil)
+-      (setf (rexel--conn-sessions conn) (list (cons "s" nil)))
+-      (funcall (car rexel-test--pending) 'result nil)
+-      (should (equal '("m" "session.attach") (mapcar #'car log)))
+-      (should (equal '(result nil) answer)))))
+-
+ (ert-deftest rexel-test-show-block ()
+   "A block with a buffer is shown at once, one without once attached."
+   (rexel-test--with-fake-conn sent
+-- 
+2.55.0.wd40
+

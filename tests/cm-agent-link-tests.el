@@ -7,6 +7,12 @@
 (defvar rexel-client-label)
 (defvar rexel-client-actions)
 
+(defvar cm/agent-link-test--timers nil
+  "Fake timers made by `run-at-time' during a test, each (SECONDS REPEAT FUNCTION).")
+
+(defvar cm/agent-link-test--now 1000.0
+  "The time `cm/agent-link--now' reports during a test.")
+
 (defmacro cm/agent-link-test--with (&rest body)
   "Run BODY with no links, empty stores, a private registry and a stub adapter."
   (declare (indent 0))
@@ -16,8 +22,27 @@
          (cm/agent-link--pages (make-hash-table :test #'equal))
          (cm/agent-link--stages (make-hash-table :test #'equal))
          (cm/agent-link--actions (copy-sequence cm/agent-link--actions))
-         (cm/agent-link-changed-hook nil))
-     (cl-letf (((symbol-function 'cm/agent-link--conn-host) (lambda (_conn) nil))
+         (cm/agent-link-changed-hook nil)
+         (cm/agent-link--timer nil)
+         (cm/agent-link--checking nil)
+         (cm/agent-link-test--timers nil)
+         (cm/agent-link-test--now 1000.0))
+     (cl-letf (((symbol-function 'cm/agent-link--now)
+                (lambda () cm/agent-link-test--now))
+               ((symbol-function 'run-at-time)
+                (lambda (secs repeat fn &rest _)
+                  (let ((timer (list secs repeat fn)))
+                    (push timer cm/agent-link-test--timers)
+                    timer)))
+               ((symbol-function 'cancel-timer)
+                (lambda (timer)
+                  (setq cm/agent-link-test--timers
+                        (delq timer cm/agent-link-test--timers))))
+               ((symbol-function 'cm/agent-link--redial)
+                (lambda (_host) nil))
+               ((symbol-function 'cm/agent-link--conn-for-host)
+                (lambda (_host) 'test-conn))
+               ((symbol-function 'cm/agent-link--conn-host) (lambda (_conn) nil))
                ((symbol-function 'cm/agent-link--request)
                 (lambda (&rest _) (error "No Rex server in tests")))
                ((symbol-function 'cm/agent-link--connections) (lambda () nil))
@@ -253,7 +278,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
                                    (lambda (_link _args) big))
       (cm/agent-link-define-action "test.echo" "Echo" "Answer ok." nil nil
                                    (lambda (_link _args) '((ok . t))))
-      (cl-letf (((symbol-function 'float-time) (lambda (&optional _time) now)))
+      (cl-letf (((symbol-function 'cm/agent-link--now) (lambda () now)))
         (setq page-id (alist-get 'id (alist-get 'paged (cm/agent-link-test--call
                                                         "test.big" (list token)))))
         (cm/agent-link-test--call
@@ -351,6 +376,193 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
                           (funcall (plist-get ping :function)
                                    '((token . "nope")) '((block_id . nil))))
                          "no_link")))))))
+
+;; --- Health and mode line ---------------------------------------------------
+
+(defun cm/agent-link-test--link (&optional host)
+  "Add a link named emacs-again on HOST and return it."
+  (cm/agent-link--add 'test-conn "s1" "b1" "emacs-again")
+  (let ((link (car cm/agent-link--links)))
+    (setf (cm/agent-link-host link) host)
+    link))
+
+(defun cm/agent-link-test--answers (describe program)
+  "Return a request stub answering with DESCRIBE and PROGRAM, each (RESULT . ERR)."
+  (lambda (_conn method _payload callback)
+    (let ((answer (if (equal method "session.describe_block") describe program)))
+      (funcall callback (car answer) (cdr answer)))))
+
+(defconst cm/agent-link-test--claude
+  '((records . [((app . "claude-code") (state . "working") (kind . "agent"))])))
+
+(ert-deftest cm/agent-link-program-state-shapes ()
+  (should (equal (cm/agent-link--program-state cm/agent-link-test--claude)
+                 "claude-code: working"))
+  (should (equal (cm/agent-link--program-state
+                  '((records . [((id . "x") (record . ((app . "codex") (state . "idle"))))])))
+                 "codex: idle"))
+  (should (equal (cm/agent-link--program-state '((records . [((app . "codex"))])))
+                 "codex"))
+  (should-not (cm/agent-link--program-state '((records . []))))
+  (should-not (cm/agent-link--program-state '((records . [((state . "idle"))]))))
+  (should-not (cm/agent-link--program-state nil)))
+
+(ert-deftest cm/agent-link-check-ok ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link)))
+      (setf (cm/agent-link-failures link) 2 (cm/agent-link-state link) 'retrying)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
+                 (cm/agent-link-test--answers '(t) (cons cm/agent-link-test--claude nil))))
+        (cm/agent-link--check link))
+      (should (eq (cm/agent-link-state link) 'ok))
+      (should (= (cm/agent-link-failures link) 0))
+      (should (string-prefix-p "claude-code: " (cm/agent-link-program link)))
+      (should-not cm/agent-link--checking)
+      (should (equal (length cm/agent-link-test--timers) 1)))))
+
+(ert-deftest cm/agent-link-check-idle ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link)))
+      (cl-letf (((symbol-function 'cm/agent-link--request)
+                 (cm/agent-link-test--answers '(t) '(((records . []))))))
+        (cm/agent-link--check link))
+      (should (eq (cm/agent-link-state link) 'idle))
+      (should (equal (cm/agent-link-reason link) "no agent running"))
+      (should-not (cm/agent-link-program link))
+      ;; An agent reporting again turns it ok.
+      (cl-letf (((symbol-function 'cm/agent-link--request)
+                 (cm/agent-link-test--answers '(t) (cons cm/agent-link-test--claude nil))))
+        (cm/agent-link--check link))
+      (should (eq (cm/agent-link-state link) 'ok))
+      (should-not (cm/agent-link-reason link)))))
+
+(ert-deftest cm/agent-link-check-terminal-closed ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link)))
+      (cl-letf (((symbol-function 'cm/agent-link--request)
+                 (cm/agent-link-test--answers
+                  '(nil . ((code . "not_found") (message . "gone"))) nil)))
+        (cm/agent-link--check link))
+      (should (eq (cm/agent-link-state link) 'broken))
+      (should (equal (cm/agent-link-reason link) "terminal closed"))
+      (should (= (cm/agent-link-failures link) 0))
+      ;; Another error counts as a failure instead.
+      (let ((other (cm/agent-link--add 'test-conn "s1" "b2" "other")))
+        (cl-letf (((symbol-function 'cm/agent-link--request)
+                   (cm/agent-link-test--answers
+                    '(nil . ((code . "internal") (message . "boom"))) nil)))
+          (cm/agent-link--check other))
+        (should (eq (cm/agent-link-state other) 'retrying))
+        (should (= (cm/agent-link-failures other) 1))))))
+
+(ert-deftest cm/agent-link-backoff ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link))
+          (redials 0))
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_host) nil))
+                ((symbol-function 'cm/agent-link--redial)
+                 (lambda (_host) (cl-incf redials))))
+        (dolist (offset '(2 4 8 16 32))
+          (cm/agent-link--check link)
+          (should (eq (cm/agent-link-state link) 'retrying))
+          (should (equal (cm/agent-link-reason link) "server unreachable"))
+          (should (= (- (cm/agent-link-next-check link) cm/agent-link-test--now)
+                     offset)))
+        (cm/agent-link--check link)
+        (should (eq (cm/agent-link-state link) 'broken))
+        (should (equal (cm/agent-link-reason link) "unreachable"))
+        (should (= (- (cm/agent-link-next-check link) cm/agent-link-test--now) 60))
+        (should (= redials 6))))))
+
+(ert-deftest cm/agent-link-recovers ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link)))
+      (setf (cm/agent-link-state link) 'broken
+            (cm/agent-link-reason link) "unreachable"
+            (cm/agent-link-failures link) 6
+            (cm/agent-link-next-check link) (+ cm/agent-link-test--now 60))
+      (cl-letf (((symbol-function 'cm/agent-link--request)
+                 (cm/agent-link-test--answers '(t) (cons cm/agent-link-test--claude nil))))
+        (cm/agent-link--tick)
+        (should (eq (cm/agent-link-state link) 'broken))
+        (cl-incf cm/agent-link-test--now 60)
+        (cm/agent-link--tick))
+      (should (eq (cm/agent-link-state link) 'ok))
+      (should (= (cm/agent-link-failures link) 0)))))
+
+(ert-deftest cm/agent-link-check-timeout-and-late-answer ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link))
+          callbacks)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
+                 (lambda (_conn _method _payload callback) (push callback callbacks))))
+        (cm/agent-link--check link)
+        (should (memq link cm/agent-link--checking))
+        (let ((timeout (seq-find (lambda (timer) (null (nth 1 timer)))
+                                 cm/agent-link-test--timers)))
+          (should (= (car timeout) 10))
+          (funcall (nth 2 timeout)))
+        (should (= (cm/agent-link-failures link) 1))
+        (should-not cm/agent-link--checking)
+        (funcall (car callbacks) '(t) nil)
+        (should (= (cm/agent-link-failures link) 1))
+        (should (eq (cm/agent-link-state link) 'retrying))
+        (should (= (length callbacks) 1))))))
+
+(ert-deftest cm/agent-link-pending-timeout ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link)))
+      (setf (cm/agent-link-since link) (- cm/agent-link-test--now 599))
+      (cm/agent-link--tick)
+      (should (eq (cm/agent-link-state link) 'pending))
+      (setf (cm/agent-link-since link) (- cm/agent-link-test--now 601))
+      (cm/agent-link--tick)
+      (should (eq (cm/agent-link-state link) 'broken))
+      (should (equal (cm/agent-link-reason link) "never accepted")))))
+
+(ert-deftest cm/agent-link-mode-line-strings ()
+  (cm/agent-link-test--with
+    (should-not (cm/agent-link--mode-line))
+    (let ((link (cm/agent-link-test--link)))
+      (should (equal (substring-no-properties (cm/agent-link--mode-line))
+                     " agent:emacs-again"))
+      (setf (cm/agent-link-host link) "laptop")
+      (should (equal (substring-no-properties (cm/agent-link--mode-line))
+                     " agent:emacs-again@laptop"))
+      (should (string-match-p "emacs-again  laptop  pending"
+                              (get-text-property 0 'help-echo
+                                                 (cm/agent-link--mode-line))))
+      (cm/agent-link--add 'test-conn "s1" "b2" "two")
+      (cm/agent-link--add 'test-conn "s1" "b3" "three")
+      (should (equal (substring-no-properties (cm/agent-link--mode-line))
+                     " agents:3")))))
+
+(ert-deftest cm/agent-link-mode-line-face ()
+  (cm/agent-link-test--with
+    (let ((a (cm/agent-link-test--link))
+          (b (cm/agent-link--add 'test-conn "s1" "b2" "two")))
+      (cl-flet ((face () (get-text-property 0 'face (cm/agent-link--mode-line))))
+        (setf (cm/agent-link-state a) 'ok (cm/agent-link-state b) 'ok)
+        (should (eq (face) 'cm/agent-link-ok))
+        (dolist (state '(pending idle retrying))
+          (setf (cm/agent-link-state b) state)
+          (should (eq (face) 'cm/agent-link-warn)))
+        (setf (cm/agent-link-state b) 'broken)
+        (should (eq (face) 'cm/agent-link-bad))))))
+
+(ert-deftest cm/agent-link-timer-lifecycle ()
+  (cm/agent-link-test--with
+    (should-not cm/agent-link--timer)
+    (let ((a (cm/agent-link-test--link))
+          (b (cm/agent-link--add 'test-conn "s1" "b2" "two")))
+      (should cm/agent-link--timer)
+      (should (= (length cm/agent-link-test--timers) 1))
+      (should (equal (car cm/agent-link-test--timers) '(20 20 cm/agent-link--tick)))
+      (cm/agent-link--remove a)
+      (should cm/agent-link--timer)
+      (cm/agent-link--remove b)
+      (should-not cm/agent-link--timer)
+      (should-not cm/agent-link-test--timers))))
 
 (provide 'cm-agent-link-tests)
 ;;; cm-agent-link-tests.el ends here

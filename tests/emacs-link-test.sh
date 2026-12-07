@@ -67,6 +67,7 @@ setup; record emacs-1@h; record emacs-2@h
 run call context
 check "two records exit 2" $((RC == 2 ? 0 : 1))
 check "two records name both" $([[ $ERR == *emacs-1@h* && $ERR == *emacs-2@h* ]]; echo $?)
+check "two records hint list and --emacs" $([[ $ERR == *"emacs-link list"*"gone"* && $ERR == *"--emacs LABEL"* ]]; echo $?)
 run call --emacs emacs-2@h context
 check "--emacs picks one" $((RC))
 done_
@@ -87,6 +88,21 @@ path=$(jq -r '.files.content' <<<"$OUT")
 check "files path printed" $([[ $path == $FILES/emacs-1@h/content-*-content ]]; echo $?)
 check "files content" $([[ -f $path && $(cat "$path") == $'hello\nworld' ]]; echo $?)
 check "files dir mode 700" $([[ $(stat -c %a "$FILES") == 700 && $(stat -c %a "$FILES/emacs-1@h") == 700 ]]; echo $?)
+done_
+
+# files: old deliveries are pruned
+setup; record emacs-1@h; record emacs-2@h
+mkdir -p "$FILES/emacs-1@h" "$FILES/emacs-2@h"
+echo old > "$FILES/emacs-1@h/content-1-content"; touch -d '2 hours ago' "$FILES/emacs-1@h/content-1-content"
+echo recent > "$FILES/emacs-1@h/content-2-content"; touch -d '30 minutes ago' "$FILES/emacs-1@h/content-2-content"
+echo other > "$FILES/emacs-2@h/content-3-content"; touch -d '2 hours ago' "$FILES/emacs-2@h/content-3-content"
+echo '{"files":{"content":"x"}}' > "$STUB_DIR/emacs.content.out"
+run call --emacs emacs-1@h content
+check "prune exit" $((RC))
+check "prune drops files over an hour old" $([[ ! -e $FILES/emacs-1@h/content-1-content ]]; echo $?)
+check "prune keeps recent files" $([[ -f $FILES/emacs-1@h/content-2-content ]]; echo $?)
+check "prune keeps the new file" $([[ -f $(jq -r .files.content <<<"$OUT") ]]; echo $?)
+check "prune leaves other labels" $([[ -f $FILES/emacs-2@h/content-3-content ]]; echo $?)
 done_
 
 # paged
@@ -259,6 +275,69 @@ check "help plain arg" $([[ $OUT == *$'\n'"      lines  integer" ]]; echo $?)
 check "help hides token" $([[ $OUT != *"      token"* ]]; echo $?)
 check "help no-arg action" $([[ $OUT == *"emacs.context  where Jim is"$'\n'*"emacs.text"* ]]; echo $?)
 check "help rex argv" $(has "$STUB_DIR/calls" "-C${sep}emacs-1@h${sep}actions${sep}--json"; echo $?)
+done_
+
+# labels: only letters, digits, '.', '_', '@' and '-', not starting with '.'
+setup; record emacs-1@h
+for bad in '../evil' '..' 'a b' "x'y" 'a/b' 'x;y' '$(id)'; do
+    : > "$STUB_DIR/calls"
+    run accept --emacs "$bad" --token tok
+    check "accept refuses label $bad" $([[ $RC -eq 2 && $ERR == *label* && ! -s $STUB_DIR/calls ]]; echo $?)
+    run call --emacs "$bad" context
+    check "call refuses label $bad" $([[ $RC -eq 2 && $ERR == *label* && ! -s $STUB_DIR/calls ]]; echo $?)
+    run close --emacs "$bad"
+    check "close refuses label $bad" $([[ $RC -eq 2 && $ERR == *label* && ! -s $STUB_DIR/calls ]]; echo $?)
+    run help --emacs "$bad"
+    check "help refuses label $bad" $([[ $RC -eq 2 && $ERR == *label* && ! -s $STUB_DIR/calls ]]; echo $?)
+done
+check "no record outside the block dir" $([[ ! -e $STATE/evil.json && ! -e $STATE/block_x/..json ]]; echo $?)
+echo '{"emacs":"emacs-7@host.lan"}' > "$STUB_DIR/emacs.link.accept.out"
+run accept --emacs emacs-7@host.lan --token tok
+check "accept takes a dotted host label" $((RC))
+done_
+
+# the token never reaches jq's argv
+setup; record emacs-1@h
+REALJQ=$(command -v jq)
+mkdir -p "$T/bin"
+cat > "$T/bin/jq" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$T/jq-argv"
+exec "$REALJQ" "\$@"
+SHIM
+chmod +x "$T/bin/jq"; : > "$T/jq-argv"
+OLDPATH=$PATH; PATH="$T/bin:$PATH"
+echo '{"emacs":"emacs-2@h"}' > "$STUB_DIR/emacs.link.accept.out"
+run accept --emacs emacs-2@h --token sekrit-accept-token
+check "argv: accept exit" $((RC))
+echo '{"line":1}' > "$STUB_DIR/emacs.context.out"
+run call --emacs emacs-1@h context
+check "argv: call exit" $((RC))
+printf '%s' '{"big":"abcdefghijklmnopqrstuvwxyz"}' | split -b 12 -d - "$T/p."
+n=0; for f in "$T"/p.*; do
+    "$REALJQ" -n --arg d "$(base64 -w0 < "$f")" --argjson i $n '{data:$d,index:$i,pages:3}' > "$STUB_DIR/emacs.page.$((n+1)).out"; n=$((n+1))
+done
+echo '{"paged":{"id":"pg1","pages":3,"bytes":34}}' > "$STUB_DIR/emacs.eval.out"
+run call --emacs emacs-1@h eval expr=x
+check "argv: paged exit" $((RC))
+head -c 300000 /dev/zero | tr '\0' 'a' > "$T/text"
+"$REALJQ" -n --rawfile t "$T/text" '{buffer:"b",tick:7,text:$t}' > "$T/big.json"
+echo '{"staged":98304}' > "$STUB_DIR/emacs.stage.out"
+echo '{"status":"applied"}' > "$STUB_DIR/emacs.edit.out"
+run call --emacs emacs-1@h edit --args "@$T/big.json"
+check "argv: staged exit" $((RC))
+echo '{"ok":true,"state":"ok"}' > "$STUB_DIR/emacs.link.ping.out"
+run list
+check "argv: list exit" $((RC))
+echo '{"closed":true}' > "$STUB_DIR/emacs.link.close.out"
+run close --emacs emacs-1@h
+check "argv: close exit" $((RC))
+PATH=$OLDPATH
+check "argv: jq was called" $([[ -s $T/jq-argv ]]; echo $?)
+check "argv: no record token" $(! grep -qF tok-emacs-1@h "$T/jq-argv"; echo $?)
+check "argv: no accepted token" $(! grep -qF sekrit-accept-token "$T/jq-argv"; echo $?)
+check "argv: accept record keeps token" $("$REALJQ" -e '.token=="sekrit-accept-token"' "$RDIR/emacs-2@h.json" >/dev/null; echo $?)
+check "argv: tokens still sent" $("$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.context.1.args" >/dev/null && "$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.page.3.args" >/dev/null && "$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.stage.2.args" >/dev/null && "$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.edit.1.args" >/dev/null && "$REALJQ" -e '.token=="sekrit-accept-token"' "$STUB_DIR/emacs.link.accept.1.args" >/dev/null && "$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.link.close.1.args" >/dev/null; echo $?)
 done_
 
 echo "emacs-link-test: $PASSES passed, $FAILS failed"

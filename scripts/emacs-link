@@ -50,14 +50,16 @@ Subcommands:
            argument (a whole number, true or false becomes that JSON value;
            K:=JSON sets raw JSON). --args takes a JSON object or @FILE;
            K=V pairs override it. The token is added for you.
-           A "files" result is written to disk and replaced by the paths.
+           A "files" result is written to disk and replaced by the paths;
+           delivered files over an hour old are removed.
            Large results and large edit texts are paged for you.
   list     Ping every link of this block; closed or long-unreachable
            links are dropped.
   close    Close the link from this side and drop the record.
   help     This text, then the actions the linked Emacs offers.
 
---emacs may be left out when the block has exactly one link.
+--emacs may be left out when the block has exactly one link. A label has
+only letters, digits, '.', '_', '@' and '-', and does not start with '.'.
 
 Exit status: 0 success; 1 the action returned an error (code and message on
 stderr); 2 usage, no block, no record, or a Rex failure.
@@ -85,16 +87,23 @@ do_install() {
 
 need_block() { [[ -n $BLOCK ]] || die "no Rex block: pass --block ID or run inside a Rex terminal (\$REX_BLOCK is unset)"; }
 
+# check_label LABEL: dies unless LABEL is safe as a file name and a shell word.
+check_label() {
+    [[ $1 =~ ^[A-Za-z0-9_@-][A-Za-z0-9._@-]*$ ]] \
+        || die "bad Emacs label '$1': a label has only letters, digits, '.', '_', '@' and '-', and does not start with '.'"
+}
+
 record_dir() { echo "$STATE_DIR/${BLOCK//:/_}"; }
 record_path() { echo "$(record_dir)/$1.json"; }
 
-# write_record LABEL TOKEN
+# write_record LABEL TOKENFILE: TOKENFILE holds the token, so it stays out
+# of jq's argv.
 write_record() {
     local dir; dir="$(record_dir)"
     mkdir -p "$STATE_DIR" "$dir"
     chmod 700 "$STATE_DIR" "$dir"
     local path tmp; path="$(record_path "$1")"; tmp="$(mktemp "$dir/.rec.XXXXXX")"
-    jq -n --arg e "$1" --arg t "$2" --arg b "$BLOCK" --argjson n "$(date +%s)" \
+    jq -n --arg e "$1" --rawfile t "$2" --arg b "$BLOCK" --argjson n "$(date +%s)" \
         '{emacs:$e,token:$t,block:$b,accepted_at:$n,unreachable_since:null}' > "$tmp"
     chmod 600 "$tmp"
     mv "$tmp" "$path"
@@ -106,8 +115,6 @@ set_unreachable() {
     jq --argjson s "$2" '.unreachable_since=$s' "$path" > "$tmp"
     chmod 600 "$tmp"; mv "$tmp" "$path"
 }
-
-rec_field() { jq -r --arg f "$2" '.[$f] // empty' "$(record_path "$1")"; }
 
 record_labels() {
     local dir f; dir="$(record_dir)"
@@ -122,6 +129,7 @@ record_labels() {
 pick_label() {
     need_block
     if [[ -n $1 ]]; then
+        check_label "$1"
         [[ -f $(record_path "$1") ]] || die "no record for Emacs $1 in block $BLOCK; run the accept line Emacs pasted"
         LABEL="$1"; return
     fi
@@ -129,7 +137,7 @@ pick_label() {
     case ${#labels[@]} in
         0) die "no Emacs is linked to block $BLOCK; ask Jim to link this agent from Emacs, then run the accept line" ;;
         1) LABEL="${labels[0]}" ;;
-        *) die "block $BLOCK has several links (${labels[*]}); choose one with --emacs LABEL" ;;
+        *) die "block $BLOCK has several links (${labels[*]}): pass --emacs LABEL, or run \`emacs-link list\` to drop links to Emacsen that are gone" ;;
     esac
 }
 
@@ -137,6 +145,14 @@ pick_label() {
 
 # newtmp: sets NEWTMP to a fresh path in the temp dir.
 newtmp() { COUNTER=$((COUNTER + 1)); NEWTMP="$TMPD/t$COUNTER"; }
+
+# token_file LABEL: sets TOKF to a new mode-600 temp file holding the token
+# of LABEL's record.  Tokens reach jq through such files (--rawfile), never
+# through its argv, which other users can read.
+token_file() {
+    newtmp; TOKF="$NEWTMP"
+    ( umask 077; jq -j '.token // ""' "$(record_path "$1")" > "$TOKF" )
+}
 
 # do_call LABEL ACTION ARGSFILE
 # Calls emacs.ACTION and leaves its result in the file $RESULT. Returns 0,
@@ -199,9 +215,10 @@ do_call_full() {
     local id pages i joined pargs
     id=$(jq -r '.paged.id' "$RESULT"); pages=$(jq -r '.paged.pages' "$RESULT")
     newtmp; joined="$NEWTMP"; : > "$joined"
+    token_file "$label"
     for ((i = 0; i < pages; i++)); do
         newtmp; pargs="$NEWTMP"
-        jq -n --arg id "$id" --argjson i "$i" --arg t "$(rec_field "$label" token)" '{token:$t,id:$id,index:$i}' > "$pargs"
+        jq -n --arg id "$id" --argjson i "$i" --rawfile t "$TOKF" '{token:$t,id:$id,index:$i}' > "$pargs"
         rc=0; do_call "$label" page "$pargs" || rc=$?
         if [[ $rc -ne 0 ]]; then
             [[ $rc -eq 1 ]] && echo "emacs-link: fetching page $i of $pages of the $action result failed: $ERR_CODE: $ERR_MSG" >&2
@@ -232,6 +249,8 @@ deliver_files() {
     if jq -e 'type=="object" and (.files|type=="object")' "$RESULT" >/dev/null; then
         mkdir -p "$FILES_DIR" "$FILES_DIR/$label"
         chmod 700 "$FILES_DIR" "$FILES_DIR/$label"
+        find "$FILES_DIR/$label" -maxdepth 1 -type f -mmin +60 -delete \
+            || echo "emacs-link: could not remove old files in $FILES_DIR/$label" >&2
         ms=$(date +%s%3N)
         local map="$TMPD/map.json"; echo '{}' > "$map"
         while IFS= read -r key; do
@@ -258,12 +277,15 @@ cmd_accept() {
         esac
     done
     [[ -n $emacs && -n $token ]] || die "usage: emacs-link accept --emacs LABEL --token TOKEN"
+    check_label "$emacs"
     need_block
     local a rc=0; newtmp; a="$NEWTMP"
-    jq -n --arg t "$token" '{token:$t}' > "$a"
+    newtmp; TOKF="$NEWTMP"
+    ( umask 077; printf '%s' "$token" > "$TOKF" )
+    jq -n --rawfile t "$TOKF" '{token:$t}' > "$a"
     do_call "$emacs" link.accept "$a" || rc=$?
     [[ $rc -eq 0 ]] || report_rc "$rc"
-    write_record "$emacs" "$token"
+    write_record "$emacs" "$TOKF"
     jq . "$RESULT"
 }
 
@@ -278,8 +300,8 @@ cmd_call() {
     done
     [[ -n $action ]] || die "usage: emacs-link call [--emacs LABEL] ACTION [K=V ...] [--args @FILE|JSON]"
     pick_label "$emacs"
-    local token base args kv k v
-    token=$(rec_field "$LABEL" token)
+    local base args kv k v
+    token_file "$LABEL"
     newtmp; base="$NEWTMP"
     if [[ -z $argsspec ]]; then echo '{}' > "$base"
     elif [[ $argsspec == @* ]]; then
@@ -303,7 +325,7 @@ cmd_call() {
         jq --arg k "$k" --slurpfile v "$vf" '.[$k]=$v[0]' "$base" > "$nb"; base="$nb"
     done
     newtmp; args="$NEWTMP"
-    jq --arg t "$token" '. + {token:$t}' "$base" > "$args"
+    jq --rawfile t "$TOKF" '. + {token:$t}' "$base" > "$args"
 
     # Stage a large text first.
     if [[ $(stat -c %s "$args") -gt $STAGE_THRESHOLD ]] && jq -e 'has("text") and (.text|type=="string")' "$args" >/dev/null; then
@@ -315,7 +337,7 @@ cmd_call() {
         for s in "$prefix"*; do
             newtmp; local dataf="$NEWTMP"; base64 -w0 < "$s" > "$dataf"
             newtmp; sargs="$NEWTMP"
-            jq -n --arg t "$token" --arg id "$id" --argjson i "$i" --rawfile d "$dataf" \
+            jq -n --rawfile t "$TOKF" --arg id "$id" --argjson i "$i" --rawfile d "$dataf" \
                 '{token:$t,id:$id,index:$i,data:$d}' > "$sargs"
             rc=0; do_call "$LABEL" stage "$sargs" || rc=$?
             [[ $rc -eq 0 ]] || report_rc "$rc"
@@ -341,7 +363,8 @@ cmd_list() {
     fi
     for label in "${labels[@]}"; do
         newtmp; a="$NEWTMP"
-        jq -n --arg t "$(rec_field "$label" token)" '{token:$t}' > "$a"
+        token_file "$label"
+        jq -n --rawfile t "$TOKF" '{token:$t}' > "$a"
         rc=0; do_call "$label" link.ping "$a" 2>/dev/null || rc=$?
         case $rc in
             0) status="ok" ;;
@@ -368,7 +391,8 @@ cmd_close() {
     done
     pick_label "$emacs"
     local a rc=0; newtmp; a="$NEWTMP"
-    jq -n --arg t "$(rec_field "$LABEL" token)" '{token:$t}' > "$a"
+    token_file "$LABEL"
+    jq -n --rawfile t "$TOKF" '{token:$t}' > "$a"
     do_call "$LABEL" link.close "$a" || rc=$?
     if [[ $rc -eq 2 ]]; then exit 2; fi
     if [[ $rc -eq 1 ]]; then
@@ -388,6 +412,7 @@ cmd_help() {
             *) die "help: unexpected argument $1" ;;
         esac
     done
+    [[ -z $emacs ]] || check_label "$emacs"
     usage
     [[ -n $BLOCK ]] || { echo; echo "(no Rex block, so no live action list)"; return 0; }
     local labels; mapfile -t labels < <(record_labels)

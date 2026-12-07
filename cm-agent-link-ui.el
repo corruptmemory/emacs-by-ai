@@ -25,9 +25,11 @@
 
 (defconst cm/agent-link--enter-key
   '((type . "key")
-    (payload . ((key . "enter") (mods . "") (consumed_mods . "") (text . "")
-                (unshifted_codepoint . 0) (composing . :false) (action . "press"))))
-  "The `block.event' event that presses Enter in a terminal block.")
+    (payload . ((key . "enter") (mods . "") (consumed_mods . "") (text . "\r")
+                (unshifted_codepoint . 13) (composing . :false) (action . "press"))))
+  "The `block.event' event that presses Enter in a terminal block.
+It is how a keyboard reports Enter: key \"enter\", text CR, and
+codepoint 13.  A key event with empty text submits nothing in bash.")
 
 (defun cm/agent-link--type (link text)
   "Paste TEXT into LINK's terminal block, then press Enter.

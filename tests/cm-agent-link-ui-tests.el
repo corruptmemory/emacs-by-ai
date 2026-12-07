@@ -165,7 +165,7 @@
                         "S" "B"
                         '((type . "key")
                           (payload . ((key . "enter") (mods . "") (consumed_mods . "")
-                                      (text . "") (unshifted_codepoint . 0)
+                                      (text . "\r") (unshifted_codepoint . 13)
                                       (composing . :false) (action . "press")))))))))))
 
 (ert-deftest cm/agent-link-ui-refresh-uses-session-adapter ()

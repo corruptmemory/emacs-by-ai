@@ -3,7 +3,7 @@
 ;; The non-interactive core of the AI writing-assistant bridge: a typed elisp
 ;; "packages" reply protocol, the shared file-exchange helpers, the remote read
 ;; functions (returning packages), and a review-gated buffer write path.
-;; The interactive C-c a commands and the *ai-suggestions* buffer live in init.el
+;; The interactive C-c a commands live in init.el
 ;; and load this file first.
 ;; See docs/plans/2026-08-28-emacs-agents-bridge-design.md (Section C / C-write).
 ;;; Code:

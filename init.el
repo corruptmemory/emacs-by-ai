@@ -1234,52 +1234,27 @@ ARGS are CONN, BID and ACTION; a nil ACTION becomes `cm/rexel--here-action'."
   :config
   (consult-rexel-mode))
 
-;; Pushing text to a coding agent's Rex block: the rexel counterpart of
-;; `cm/ai-agent-push' (cm-herdr.el).  The text goes in as a bracketed paste,
-;; so a multi-line region stays one prompt, and a RET submits it.  From a
-;; review's overview the default text asks the agent to answer the review.
-(defun cm/rexel-agent-buffer ()
-  "The rexel block buffer of the coding agent to push to.
-The only attached block, else one picked by name."
-  ;; TODO(Jim): find the agent's block without asking.
-  (require 'rexel)                      ; `rexel-block-buffers' isn't autoloaded
-  (let ((buffers (or (rexel-block-buffers)
-                     (user-error "No Rex block is attached: C-x p t or M-x rexel-attach"))))
-    (if (cdr buffers)
-        (get-buffer (completing-read "Agent's block: "
-                                     (mapcar #'buffer-name buffers) nil t))
-      (car buffers))))
-
-(defun cm/rexel-push--default ()
-  "Default text for `cm/rexel-push': a request to answer the review here, if any."
-  (when (and (derived-mode-p 'diff-review-mode) buffer-file-name)
-    (format "Work through the open threads of the review %s, as ~/.config/emacs/docs/agent-guide/code-review.md describes."
-            (abbreviate-file-name buffer-file-name))))
-
-(defun cm/rexel-push (text)
-  "Type TEXT into the coding agent's Rex block and press RET.
-Interactively, TEXT is the active region, else read from the minibuffer;
-in a review's overview the default asks the agent to answer the review."
-  (interactive
-   (list (if (use-region-p)
-             (buffer-substring-no-properties (region-beginning) (region-end))
-           (let ((default (cm/rexel-push--default)))
-             (read-string (if default "Push to agent (RET for the review): " "Push to agent: ")
-                          nil nil default)))))
-  (let ((buffer (cm/rexel-agent-buffer)))
-    (with-current-buffer buffer
-      (ghostel-paste-string text)
-      (ghostel-send-string "\r"))
-    (message "Pushed to %s" (buffer-name buffer))))
-
+;; Pushing text to a linked coding agent: `cm/agent-push' (cm-agent-link-ui.el)
+;; types it into the agent's Rex block as a bracketed paste, so a multi-line
+;; region stays one prompt, and a RET submits it.  From a review's overview
+;; the default text asks the agent to answer the review.
 (with-eval-after-load 'rexel
-  (keymap-set rexel-prefix-map "p" #'cm/rexel-push)
+  (keymap-set rexel-prefix-map "p" #'cm/agent-push)
   ;; C-c C-r y: paste the clipboard's image into a block.  Emacs reads the
   ;; clipboard itself (shells under the Rex server have no WAYLAND_DISPLAY,
   ;; so Claude Code's own C-v finds nothing there); ghostel saves it to
   ;; /tmp and rexel types its path, after uploading it to a remote block's
   ;; machine.  Claude Code makes a pasted image path an [Image #N].
   (keymap-set rexel-prefix-map "y" #'yank-media))
+
+;; The agent link libraries load with rexel.  On a rexel without client
+;; actions `cm/agent-link-install' does nothing and the commands signal a
+;; user-error.
+(with-eval-after-load 'rexel
+  (when (load (locate-user-emacs-file "cm-agent-link") t)
+    (load (locate-user-emacs-file "cm-agent-actions") t)
+    (load (locate-user-emacs-file "cm-agent-link-ui") t)
+    (cm/agent-link-install)))
 
 ;;;; Desktop notifications from terminal programs.
 ;; ghostel tracks what a program reports about itself (Rex reports it for
@@ -2836,391 +2811,46 @@ independently without cross-contamination."
 (setq shift-select-mode 'permanent)
 
 ;;; -----------------------------------------------------------------------
-;;; AI writing assistant — exchange protocol for Claude Code integration
+;;; Agent links and the AI bridge
 ;;; -----------------------------------------------------------------------
-;; Side-by-side workflow: Emacs for writing, Claude Code for feedback.
-;; Communication uses a shared directory (~/.emacs-ai/) with file exchange.
+;; Emacs and a coding agent in a Rex block, side by side.
 ;;
-;; From Emacs:
-;;   C-c a s   share buffer, region, or org subtree (C-u) with AI
-;;   C-c a a   accept/apply AI suggestion at point or region
-;;   C-c a d   diff current text against AI suggestion
-;;   C-c a b   pick a herdr agent, push this Emacs's socket to it
-;;   C-c a p   push region/prompt to the bound agent
+;;   C-c a l   link an agent's block to this Emacs
+;;   C-c a a   pick a linked agent and show its block
+;;   C-c a p   push the region or a prompt to a linked agent
+;;   C-c a k   unlink an agent
+;;   C-c a L   list the links and their health
 ;;
-;; Remote query (Claude Code calls via emacsclient -e):
-;;   (cm/ai-current-context)             → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-visible-buffers)             → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-get-content)                 → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-get-content "buf-name")      → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-paragraph-at-point)          → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-line-at-point)               → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-region-or-paragraph)         → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-org-subtree-at-point)        → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-nearby-lines nil)            → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   (cm/ai-nearby-lines nil N)          → elisp/text/ref/error package (see cm-ai-bridge.el)
-;;   Each also takes an optional TARGET (buffer name or file path) and a
-;;   :as 'json keyword to re-render as a `json' package, e.g.
-;;   (cm/ai-current-context "some-buffer" :as 'json).
+;; A link gives the agent the `cm-agent-actions' commands over Rex client
+;; actions (context, text, content, project, directory, edit, eval); the
+;; libraries load once rexel does, and the commands signal a user-error
+;; when this rexel cannot carry links.
 ;;
-;; File exchange:
-;;   ~/.emacs-ai/context.json   metadata (written by share/get-content)
-;;   ~/.emacs-ai/content.txt    buffer text (written by share/get-content)
-;;   ~/.emacs-ai/suggestion.txt AI suggestion (read by accept/diff)
-;;   Or: edit the file directly (auto-revert picks it up)
+;; The `emacs-send' reads stay for an agent on the same machine:
+;;   (cm/ai-current-context), (cm/ai-visible-buffers), (cm/ai-get-content),
+;;   (cm/ai-paragraph-at-point), (cm/ai-line-at-point),
+;;   (cm/ai-region-or-paragraph), (cm/ai-org-subtree-at-point),
+;;   (cm/ai-nearby-lines nil N); each returns a package (see cm-ai-bridge.el)
+;;   and takes an optional TARGET (buffer name or file path) and the keyword :as 'json..
 
 ;; Non-interactive core (packages protocol, shared helpers, remote reads, write
-;; path) lives in cm-ai-bridge.el; the interactive commands below load it first.
+;; path) lives in cm-ai-bridge.el.
 (load (locate-user-emacs-file "cm-ai-bridge") t)
 
-(defun cm/ai-share (&optional arg)
-  "Share current editing context with AI assistant.
-Snapshots buffer content to `cm/ai-exchange-dir' along with JSON
-metadata.  With prefix ARG in `org-mode', shares the current
-subtree instead of the full buffer.  An active region always
-takes priority.
-
-From Claude Code, read ~/.emacs-ai/context.json and
-~/.emacs-ai/content.txt to see what was shared."
-  (interactive "P")
-  (cm/ai--ensure-dir)
-  (let* ((region-p (use-region-p))
-         (subtree-p (and arg (derived-mode-p 'org-mode)))
-         (content
-          (cond
-           (subtree-p
-            (save-excursion
-              (org-back-to-heading t)
-              (let ((beg (point)))
-                (org-end-of-subtree t t)
-                (buffer-substring-no-properties beg (point)))))
-           (region-p
-            (buffer-substring-no-properties (region-beginning) (region-end)))
-           (t
-            (buffer-substring-no-properties (point-min) (point-max)))))
-         (scope (cond (subtree-p "subtree") (region-p "region") (t "buffer")))
-         (context
-          `((file . ,(or (buffer-file-name) ""))
-            (buffer . ,(buffer-name))
-            (mode . ,(symbol-name major-mode))
-            (line . ,(line-number-at-pos))
-            (column . ,(current-column))
-            (scope . ,scope)
-            (org-path . ,(or (cm/ai--org-heading-path) []))
-            (modified . ,(if (buffer-modified-p) t :json-false))
-            (server . ,(or (cm/ai--server-name) ""))
-            (timestamp . ,(format-time-string "%Y-%m-%dT%H:%M:%S")))))
-    (with-temp-file (expand-file-name "content.txt" cm/ai-exchange-dir)
-      (insert content))
-    (with-temp-file (expand-file-name "context.json" cm/ai-exchange-dir)
-      (insert (json-encode context)))
-    (message "Shared %s with AI (%d chars)" scope (length content))))
-
-(defun cm/ai-accept ()
-  "Apply AI suggestion from exchange directory.
-If a region is active, replaces it.  Otherwise inserts at point.
-The suggestion file is deleted after application."
-  (interactive)
-  (let ((path (expand-file-name "suggestion.txt" cm/ai-exchange-dir)))
-    (unless (file-exists-p path)
-      (user-error "No AI suggestion found in %s" cm/ai-exchange-dir))
-    (let ((text (with-temp-buffer
-                  (insert-file-contents path)
-                  (buffer-string))))
-      (when (use-region-p)
-        (delete-region (region-beginning) (region-end)))
-      (insert text)
-      (delete-file path)
-      (message "Applied AI suggestion (%d chars)" (length text)))))
-
-(defun cm/ai-diff ()
-  "Show diff between current buffer/region and AI suggestion."
-  (interactive)
-  (let ((suggestion-file (expand-file-name "suggestion.txt" cm/ai-exchange-dir)))
-    (unless (file-exists-p suggestion-file)
-      (user-error "No AI suggestion found in %s" cm/ai-exchange-dir))
-    (let ((current-file (make-temp-file "emacs-ai-current-")))
-      (if (use-region-p)
-          (write-region (region-beginning) (region-end) current-file nil 'quiet)
-        (write-region (point-min) (point-max) current-file nil 'quiet))
-      (diff current-file suggestion-file nil t)
-      (delete-file current-file))))
-
 (defvar cm/ai-map (make-sparse-keymap)
-  "Keymap for AI writing assistant commands under `C-c a'.")
+  "Keymap for the agent link and AI bridge commands under `C-c a'.")
 (global-set-key (kbd "C-c a") cm/ai-map)
-(define-key cm/ai-map (kbd "s") #'cm/ai-share)
-(define-key cm/ai-map (kbd "a") #'cm/ai-accept)
-(define-key cm/ai-map (kbd "d") #'cm/ai-diff)
-(define-key cm/ai-map (kbd "S") #'cm/ai-show-suggestions)
 
-;; herdr bind/push layer — M-x cm/ai-bind-agent (see cm-herdr.el).
-(when (load (locate-user-emacs-file "cm-herdr") t)
-  (define-key cm/ai-map (kbd "b") #'cm/ai-bind-agent)   ; C-c a b
-  (define-key cm/ai-map (kbd "p") #'cm/ai-agent-push))  ; C-c a p
-
-;;;; Interactive suggestions buffer.
-;; Reads ~/.emacs-ai/suggestions.json (written by Claude Code) and presents
-;; original text alongside multiple rewrite suggestions in a navigable,
-;; read-only buffer.  The user can review, diff, and apply with single keys.
-
-(defface cm/ai-suggestions-heading-original
-  '((t :foreground "#80FFEA" :weight bold :height 1.1))
-  "Face for the original-text heading in `*ai-suggestions*'.")
-
-(defface cm/ai-suggestions-heading
-  '((t :foreground "#8AFF80" :weight bold :height 1.1))
-  "Face for suggestion headings in `*ai-suggestions*'.")
-
-(defface cm/ai-suggestions-original
-  '((t :inherit font-lock-comment-face :slant italic))
-  "Face for original text in `*ai-suggestions*'.")
-
-(defface cm/ai-suggestions-text
-  '((t :inherit default))
-  "Face for suggestion text in `*ai-suggestions*'.")
-
-(add-to-list 'display-buffer-alist
-             '("\\*ai-suggestions\\*"
-               (display-buffer-reuse-window display-buffer-below-selected)
-               (window-height . 0.4)))
-
-(defvar-local cm/ai-suggestions--source nil
-  "Source metadata plist from suggestions.json.")
-(defvar-local cm/ai-suggestions--data nil
-  "Parsed suggestions.json as an alist.")
-(defvar-local cm/ai-suggestions--original nil
-  "Original text from suggestions.json.")
-
-(defvar cm/ai-suggestions-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "n") #'cm/ai-suggestions-next-section)
-    (define-key map (kbd "p") #'cm/ai-suggestions-prev-section)
-    (define-key map (kbd "a") #'cm/ai-suggestions-apply)
-    (define-key map (kbd "RET") #'cm/ai-suggestions-apply)
-    (define-key map (kbd "d") #'cm/ai-suggestions-diff)
-    map)
-  "Keymap for `cm/ai-suggestions-mode'.")
-
-(define-derived-mode cm/ai-suggestions-mode special-mode "AI-Suggestions"
-  "Major mode for reviewing AI writing suggestions.
-\\<cm/ai-suggestions-mode-map>
-\\[cm/ai-suggestions-next-section]  next section
-\\[cm/ai-suggestions-prev-section]  previous section
-\\[cm/ai-suggestions-apply]  apply suggestion at point
-\\[cm/ai-suggestions-diff]  diff suggestion at point vs original
-\\[quit-window]  dismiss"
-  :group 'cm
-  (setq-local line-spacing 0.2)
-  (setq-local truncate-lines nil)
-  (setq-local word-wrap t))
-
-(defun cm/ai-suggestions--read-json ()
-  "Read and parse suggestions.json from the AI exchange directory.
-Returns the parsed JSON as an alist."
-  (let ((path (expand-file-name "suggestions.json" cm/ai-exchange-dir)))
-    (unless (file-exists-p path)
-      (user-error "No suggestions.json found in %s" cm/ai-exchange-dir))
-    (json-parse-string
-     (with-temp-buffer
-       (insert-file-contents path)
-       (buffer-string))
-     :object-type 'alist
-     :array-type 'list)))
-
-(defun cm/ai-suggestions--render (data)
-  "Render DATA (parsed suggestions.json) into the current buffer."
-  (let ((inhibit-read-only t)
-        (original (alist-get 'original data))
-        (suggestions (alist-get 'suggestions data)))
-    (erase-buffer)
-    ;; Original section
-    (let ((header-start (point)))
-      (insert (propertize "── Original "
-                          'face 'cm/ai-suggestions-heading-original))
-      (insert (propertize (make-string (max 1 (- (window-width) 14)) ?─)
-                          'face 'cm/ai-suggestions-heading-original))
-      (put-text-property header-start (point) 'cm/ai-section-header t)
-      (insert "\n"))
-    (let ((body-start (point)))
-      (insert (propertize original 'face 'cm/ai-suggestions-original))
-      (put-text-property body-start (point) 'cm/ai-section 'original)
-      (insert "\n\n"))
-    ;; Suggestion sections
-    (let ((idx 0))
-      (dolist (suggestion suggestions)
-        (let* ((label (or (alist-get 'label suggestion)
-                          (format "Option %d" (1+ idx))))
-               (text (alist-get 'text suggestion))
-               (header-start (point)))
-          (insert (propertize (format "── Suggestion %d: %s " (1+ idx) label)
-                              'face 'cm/ai-suggestions-heading))
-          (let ((fill (max 1 (- (window-width)
-                                (- (point) header-start) 1))))
-            (insert (propertize (make-string fill ?─)
-                                'face 'cm/ai-suggestions-heading)))
-          (put-text-property header-start (point) 'cm/ai-section-header t)
-          (insert "\n")
-          (let ((body-start (point)))
-            (insert (propertize text 'face 'cm/ai-suggestions-text))
-            (put-text-property body-start (point) 'cm/ai-section (cons 'suggestion idx))
-            (insert "\n\n")))
-        (setq idx (1+ idx))))
-    (goto-char (point-min))))
-
-(defun cm/ai-show-suggestions ()
-  "Display the *ai-suggestions* buffer with contents from suggestions.json.
-Call this interactively with \\[cm/ai-show-suggestions] or remotely via:
-  emacsclient -e \\='(cm/ai-show-suggestions)\\='"
-  (interactive)
-  (let* ((data (cm/ai-suggestions--read-json))
-         (buf (get-buffer-create "*ai-suggestions*")))
-    (with-current-buffer buf
-      (cm/ai-suggestions-mode)
-      (cm/ai-suggestions--render data)
-      (setq cm/ai-suggestions--data data
-            cm/ai-suggestions--original (alist-get 'original data)
-            cm/ai-suggestions--source (alist-get 'source data))
-      (set-buffer-modified-p nil)
-      (goto-char (point-min)))
-    (pop-to-buffer buf)))
-
-(defun cm/ai-suggestions-next-section ()
-  "Move point to the next section header."
-  (interactive)
-  (let ((pos (next-single-property-change (point) 'cm/ai-section-header)))
-    (when pos
-      ;; If we're on a header, skip past it first
-      (when (get-text-property pos 'cm/ai-section-header)
-        (let ((end (next-single-property-change pos 'cm/ai-section-header)))
-          (when end
-            (setq pos (next-single-property-change end 'cm/ai-section-header)))))
-      (when pos
-        (goto-char pos)
-        ;; Move to start of body text (line after header)
-        (forward-line 1)))))
-
-(defun cm/ai-suggestions-prev-section ()
-  "Move point to the previous section header."
-  (interactive)
-  (let ((pos (previous-single-property-change (point) 'cm/ai-section-header)))
-    (when pos
-      ;; Find the start of this header
-      (let ((start (previous-single-property-change pos 'cm/ai-section-header)))
-        (when start
-          (goto-char start)
-          (forward-line 1))))))
-
-(defun cm/ai-suggestions--section-at-point ()
-  "Return the section value at point, or nil."
-  (get-text-property (point) 'cm/ai-section))
-
-(defun cm/ai-suggestions--suggestion-text-at-point ()
-  "Return the suggestion text for the section at point, or nil."
-  (let ((section (cm/ai-suggestions--section-at-point)))
-    (cond
-     ((and (consp section) (eq (car section) 'suggestion))
-      (let* ((idx (cdr section))
-             (suggestions (alist-get 'suggestions cm/ai-suggestions--data))
-             (entry (nth idx suggestions)))
-        (alist-get 'text entry)))
-     ((eq section 'original)
-      cm/ai-suggestions--original)
-     (t
-      ;; Try to find nearest section by searching backward
-      (save-excursion
-        (let ((pos (previous-single-property-change (point) 'cm/ai-section)))
-          (when pos
-            (goto-char (1- pos))
-            (cm/ai-suggestions--suggestion-text-at-point))))))))
-
-(defun cm/ai-suggestions--apply-to-source (text)
-  "Replace source content with TEXT using metadata from `cm/ai-suggestions--source'."
-  (let* ((source cm/ai-suggestions--source)
-         (file (alist-get 'file source))
-         (buf-name (alist-get 'buffer source))
-         (scope (alist-get 'scope source))
-         (start-line (alist-get 'start-line source))
-         (end-line (alist-get 'end-line source))
-         (buf (or (and file (not (string-empty-p file))
-                       (find-buffer-visiting file))
-                  (and buf-name (get-buffer buf-name)))))
-    (unless buf
-      (user-error "Source buffer not found: %s" (or file buf-name)))
-    (with-current-buffer buf
-      (let (insert-beg insert-end)
-        (pcase scope
-          ("buffer"
-           (let ((inhibit-read-only t))
-             (erase-buffer)
-             (setq insert-beg (point))
-             (insert text)
-             (setq insert-end (point))))
-          ("subtree"
-           (save-excursion
-             (goto-char (point-min))
-             (when start-line (forward-line (1- start-line)))
-             (when (derived-mode-p 'org-mode)
-               (org-back-to-heading t)
-               (let ((beg (point)))
-                 (org-end-of-subtree t t)
-                 (delete-region beg (point))
-                 (setq insert-beg (point))
-                 (insert text)
-                 (setq insert-end (point))))))
-          (_  ; "region", "paragraph", or anything line-based
-           (save-excursion
-             (goto-char (point-min))
-             (forward-line (1- (or start-line 1)))
-             (let ((beg (point)))
-               (goto-char (point-min))
-               (forward-line (or end-line start-line 1))
-               (delete-region beg (point))
-               (setq insert-beg (point))
-               (insert text)
-               (unless (eq (char-before) ?\n)
-                 (insert "\n"))
-               ;; Preserve blank-line separation if the next line is
-               ;; non-empty (prevents Markdown setext-heading misparse
-               ;; when text sits directly above a "---" rule).
-               (when (and (not (eobp))
-                          (not (eq (char-after) ?\n)))
-                 (insert "\n"))
-               (setq insert-end (point))))))
-        (when (and insert-beg insert-end)
-          (remove-text-properties insert-beg insert-end
-                                  '(face nil font-lock-face nil))
-          (font-lock-ensure insert-beg insert-end))))))
-
-(defun cm/ai-suggestions-apply ()
-  "Apply the suggestion at point to the source buffer."
-  (interactive)
-  (let ((text (cm/ai-suggestions--suggestion-text-at-point)))
-    (unless text
-      (user-error "No suggestion at point"))
-    (when (string= text cm/ai-suggestions--original)
-      (user-error "That's the original text, not a suggestion"))
-    (when (y-or-n-p "Apply this suggestion to source buffer? ")
-      (cm/ai-suggestions--apply-to-source text)
-      (message "Suggestion applied.")
-      (let ((json-path (expand-file-name "suggestions.json" cm/ai-exchange-dir)))
-        (when (file-exists-p json-path)
-          (delete-file json-path)))
-      (quit-window t))))
-
-(defun cm/ai-suggestions-diff ()
-  "Diff the suggestion at point against the original text."
-  (interactive)
-  (let ((text (cm/ai-suggestions--suggestion-text-at-point)))
-    (unless text
-      (user-error "No suggestion at point"))
-    (let ((orig-file (make-temp-file "ai-original-"))
-          (sugg-file (make-temp-file "ai-suggestion-")))
-      (with-temp-file orig-file
-        (insert cm/ai-suggestions--original))
-      (with-temp-file sugg-file
-        (insert text))
-      (diff orig-file sugg-file nil t))))
+(autoload 'cm/agent-link "cm-agent-link-ui" nil t)
+(autoload 'cm/consult-agents "cm-agent-link-ui" nil t)
+(autoload 'cm/agent-push "cm-agent-link-ui" nil t)
+(autoload 'cm/agent-unlink "cm-agent-link-ui" nil t)
+(autoload 'cm/agent-links "cm-agent-link-ui" nil t)
+(define-key cm/ai-map (kbd "l") #'cm/agent-link)
+(define-key cm/ai-map (kbd "a") #'cm/consult-agents)
+(define-key cm/ai-map (kbd "p") #'cm/agent-push)
+(define-key cm/ai-map (kbd "k") #'cm/agent-unlink)
+(define-key cm/ai-map (kbd "L") #'cm/agent-links)
 
 ;;;; Keybinding cheat sheet (high-frequency).
 ;; Search/navigation:
@@ -3243,13 +2873,14 @@ Call this interactively with \\[cm/ai-show-suggestions] or remotely via:
 ;;   C-=     er/expand-region
 ;;   C--     er/contract-region
 ;;
-;; AI writing assistant (interactive):
-;;   C-c a s  share buffer/region/subtree with AI
-;;   C-c a a  accept AI suggestion
-;;   C-c a d  diff current vs AI suggestion
-;;   C-c a S  show *ai-suggestions* buffer (n/p/a/d/q)
+;; Agent links (interactive):
+;;   C-c a l  link an agent's block
+;;   C-c a a  pick a linked agent
+;;   C-c a p  push text to a linked agent
+;;   C-c a k  unlink an agent
+;;   C-c a L  list the links
 ;;
-;; AI writing assistant (remote — Claude Code calls via emacsclient -e):
+;; AI bridge (remote — Claude Code calls via emacsclient -e):
 ;;   (cm/ai-current-context)         → elisp package (context: file/mode/line/region/…)
 ;;   (cm/ai-visible-buffers)         → elisp package (visible buffers)
 ;;   (cm/ai-get-content)             → ref package (content.txt)
@@ -3260,7 +2891,6 @@ Call this interactively with \\[cm/ai-show-suggestions] or remotely via:
 ;;   (cm/ai-org-subtree-at-point)    → text package (or not-org-mode error)
 ;;   (cm/ai-nearby-lines nil)        → text package
 ;;   (cm/ai-nearby-lines nil N)      → text package
-;;   (cm/ai-show-suggestions)        → display *ai-suggestions* from suggestions.json
 ;;   (cm/ai-apply-edit TARGET TICK EDIT REVIEW) → apply an edit (see cm-ai-bridge.el / docs/agent-guide/ai-bridge.md)
 
 

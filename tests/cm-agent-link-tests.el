@@ -131,8 +131,9 @@
 (ert-deftest cm/agent-link-accept-confirms ()
   (cm/agent-link-test--with
     (let* ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
-           (result (cm/agent-link-test--call
-                    "link.accept" (list (cm/agent-link-test--token link)) "b1")))
+           (result (cl-letf (((symbol-function 'cm/agent-link--check) #'ignore))
+                     (cm/agent-link-test--call
+                      "link.accept" (list (cm/agent-link-test--token link)) "b1"))))
       (should (eq (cm/agent-link-state link) 'ok))
       (should (equal (alist-get 'emacs result) (cm/agent-link-label)))
       (should (equal (alist-get 'host result) (system-name)))
@@ -437,6 +438,32 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
         (should (equal method "block.method"))
         (should (equal payload '((session_id . "s1") (block_id . "b1")
                                  (method . "program_status"))))))))
+
+;; Accept checks at once, so the agent's program is known before the
+;; first tick; `cm/agent-push' asks only while it is unknown.
+(ert-deftest cm/agent-link-accept-checks-health ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link)) (calls 0))
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest args) (cl-incf calls)
+                   (funcall (nth 4 args) cm/agent-link-test--claude nil))))
+        (cm/agent-link-test--call
+         "link.accept" (list (cm/agent-link-test--token link)) "b1"))
+      (should (= calls 1))
+      (should (eq (cm/agent-link-state link) 'ok))
+      (should (equal (cm/agent-link-program link) "claude-code: working"))
+      (should-not (cm/agent-link-next-check link)))))
+
+(ert-deftest cm/agent-link-accept-skips-check-in-flight ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link)) (calls 0))
+      (push link cm/agent-link--checking)
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest _) (cl-incf calls))))
+        (cm/agent-link-test--call
+         "link.accept" (list (cm/agent-link-test--token link)) "b1"))
+      (should (= calls 0))
+      (should (eq (cm/agent-link-state link) 'ok)))))
 
 (ert-deftest cm/agent-link-check-idle ()
   (cm/agent-link-test--with

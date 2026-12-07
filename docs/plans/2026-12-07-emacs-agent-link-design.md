@@ -146,7 +146,7 @@ Application errors travel *inside* the result as `{"error": {"code", "message"}}
 
 ### 3. Health
 
-One timer runs while any link exists, every 20 s *(my call)*. For each link that is due:
+One timer runs while any link exists, every 20 s *(my call)*. `link.accept` also checks its link at once (added after the live test), so `cm/agent-push` knows the agent runs without waiting for the first tick. For each link that is due:
 
 - its connection isn't open → count a failure and, unless the link is already `broken`, ask rexel to dial that host again (quietly: the dial's messages stay out of the echo area);
 - else `block.method` / `program_status` on the agent's block, through `rexel-request-in-session`: it answers → `ok` or `idle` (failures reset); `not_found` (the block is gone) or `session_not_found` (the session is gone, as after its last tab closed) → `broken` with reason "terminal closed" at once; no answer or another error → count a failure.

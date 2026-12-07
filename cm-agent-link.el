@@ -745,8 +745,13 @@ the link works."
       :null))
 
 (defun cm/agent-link--accept (link _args)
-  "Confirm LINK and describe this Emacs to its agent."
+  "Confirm LINK, check its health at once, and describe this Emacs to its agent.
+The check learns the agent's program before the first tick, so a push
+right after linking needs no confirmation.  It is skipped while a check
+of LINK is already in flight."
   (cm/agent-link--mark-ok link)
+  (unless (memq link cm/agent-link--checking)
+    (cm/agent-link--check link))
   `((emacs . ,(cm/agent-link-label))
     (host . ,(system-name))
     (project_root . ,(cm/agent-link--project-root))

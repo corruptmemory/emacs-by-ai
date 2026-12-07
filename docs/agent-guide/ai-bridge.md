@@ -141,7 +141,8 @@ An application error is a result `{"error": {"code": ..., "message": ...}}`;
 
 ### Health and the Emacs keys
 
-Emacs checks every link each 20 seconds. After a failure the next check
+Emacs checks a link as soon as its agent accepts it, so the agent's program
+is known before a first push, then every 20 seconds. After a failure the next check
 waits 2, 4, 8, 16, 32, then 60 seconds; the sixth failure in a row makes the
 link `broken` ("unreachable"); a `broken` link is checked every 60 seconds
 but dials no server. A check is one `program_status` request; a vanished

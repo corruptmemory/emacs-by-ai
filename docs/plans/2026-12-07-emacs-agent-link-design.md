@@ -1,6 +1,6 @@
 # Emacs ↔ agent links over Rex: design
 
-**Date:** 2026-12-07. **Status:** written after the brainstorm (`2026-12-07-emacs-agent-link-handoff.md` holds the conversation's record and the spike's raw findings). Jim asked for the design, the plan and the build in one go, so the calls marked *(my call)* were not put to him one by one.
+**Date:** 2026-12-07. **Status:** written after the brainstorm (`2026-12-07-emacs-agent-link-handoff.md` holds the conversation's record and the spike's raw findings). Jim asked for the design, the plan and the build in one go, so the calls marked *(my call)* were not put to him one by one. **Built and verified live 2026-12-07** in `emacs-259883`, on this machine and across to the laptop; the live run changed three facts below, collected under *Found in the live run*.
 
 ## Intent
 
@@ -47,7 +47,7 @@ The new bridge is a **link**: a point-to-point, two-way connection between one E
 - After a resume the label was gone but declared actions survived. The label goes in the hello; actions are declared after every welcome.
 - Declared actions can't be cleared (`actions: []` and `null` are ignored). The bridge keeps them declared and answers "no link" when there is none.
 - Labels are cosmetic and need not be unique; client IDs change on reconnect. The Emacs label is `emacs-<PID>@<system-name>`, unique in practice.
-- `block.method` calls a block's own methods without attaching: the terminal's `input` method takes `{parts: [{paste: TEXT}, {key: "enter"}]}` and "a paste followed by the enter key submits the text whether or not the program has turned on bracketed paste". `program_status` returns what the agent reports (working, blocked, done…). `session.describe_block` answers whether a block still exists.
+- `block.method` calls a block's own methods, but like most methods that take a `session_id` it works only on a connection attached to that session (see *Found in the live run*). The terminal's `input` method needs control API revision 35, and rexel speaks 24, so typing is a `block.event` paste followed by a `block.event` Enter key. `program_status` returns what the agent reports (working, blocked, done…), and `not_found` for a block that no longer exists.
 - rexel redials a dropped connection with backoff (1 s doubling to 30 s) only while a session is attached to it; a connection with nothing attached is forgotten when it drops.
 
 ## Approaches considered
@@ -121,7 +121,7 @@ Closed tokens are remembered (in a small set) so a late call learns "closed", no
 
 1. makes sure the rexel feature exists, sets `rexel-client-label` to `emacs-<PID>@<system-name>` and registers the actions (both done once, when this file loads, if rexel has the feature);
 2. records the link as `pending` with a fresh token;
-3. pastes the connect line into the agent's terminal with `block.method` / `input` (paste, then the enter key), so the buffer needn't be selected.
+3. pastes the connect line into the agent's terminal with a `block.event` paste and then an Enter key event, so the buffer needn't be selected.
 
 The connect line is itself a runnable command with a comment, so it works for Claude, Codex, or a human at a shell:
 
@@ -149,7 +149,7 @@ Application errors travel *inside* the result as `{"error": {"code", "message"}}
 One timer runs while any link exists, every 20 s *(my call)*. For each link that is due:
 
 - its connection isn't open → ask rexel to dial that host again, count a failure;
-- else `session.describe_block` on the agent's block: it answers → `ok` (failures reset); the block no longer exists → `broken` with reason "terminal closed" at once; no answer or an error → count a failure.
+- else `block.method` / `program_status` on the agent's block, through `rexel-request-in-session`: it answers → `ok` or `idle` (failures reset); `not_found` → `broken` with reason "terminal closed" at once; no answer or another error → count a failure.
 
 Failures back off: next check after 2, 4, 8, 16, 32, 60 s; while failing the link is `retrying` (yellow); after 6 failures in a row it's `broken` (red, reason "unreachable"). A `pending` link stays yellow for up to 10 minutes *(my call)*, then turns red ("never accepted"). Red links stay listed until Jim closes them; a red link that answers again goes back to `ok`. A successful call from the agent also marks its link `ok`.
 
@@ -172,7 +172,7 @@ Failures back off: next check after 2, 4, 8, 16, 32, 60 s; while failing the lin
 | `C-c a L` | `cm/agent-links` | The list view |
 
 - **The picker** is a `completing-read` (Vertico shows it), with annotations for host, health and program state. With one link it doesn't ask. With several, the current agent is the default. *(My call: Jim asked for "something like a `consult-agents`"; a plain completion table with annotations needs no consult-specific code.)*
-- **Push** keeps `cm/rexel-push`'s behaviour (its review-overview default: "Work through the open threads of the review …"), but sends through `block.method` / `input` to the picked link, so the agent's buffer needn't be open. With no links, it falls back to today's behaviour: pick an attached rexel block and paste there.
+- **Push** keeps `cm/rexel-push`'s behaviour (its review-overview default: "Work through the open threads of the review …"), but sends a `block.event` paste and Enter to the picked link, so the agent's buffer needn't be open. With no links, it falls back to today's behaviour: pick an attached rexel block and paste there.
 - **The list** (`*Agent Links*`, `tabulated-list-mode`): columns Agent, Host (`local` or the label), Health, State (the agent's program status, fetched with `block.method` / `program_status` when the list refreshes), Since. Keys: RET opens the agent's rexel buffer, or attaches the block in the selected window if none is open (Jim's preference: a terminal he asks for takes over the selected window); `k` closes the link at point; `m`/`u` mark and unmark; `x` closes the marked links; `g` refreshes; `c` makes the link at point the current agent. The list refreshes itself when health changes.
 
 ### 5. The agent side (scripts/emacs-link)
@@ -241,6 +241,14 @@ All under `emacs.`, all requiring `token`; arrays in results are vectors. `buffe
 - **A missing Emacs** (`rex -C <label> do …` with no such client): stderr `Error: client target "<label>" not found`, **exit 3**. The script maps exit 3 to "unreachable".
 - **An action the Emacs never declared:** stderr `Error: rexel 0.7.0 does not offer "emacs.nosuch". …`, **exit 1**. The server checks the declared list before forwarding, so rexel's `unknown_action` reply is a backstop.
 - How a `client.reply` *error* prints is still unchecked; the script treats any other non-zero exit as a Rex failure and passes stderr through.
+
+## Found in the live run (2026-12-07)
+
+- **Session-scoped methods need an attached connection.** On a session rexel hasn't attached, `program_status`, `describe_block` and `block.event` fail with `conflict` "stream is not attached to session". rexel's connection is attached while rexel shows the session; killing a block buffer doesn't detach, `rexel-detach` does. rexel gains `rexel-request-in-session`: when rexel doesn't hold the session it sends `session.attach` first and leaves the connection attached. Detaching afterwards raced: a paste's detach and the next Enter's attach went out back to back and the server ran them out of order. Attaching twice is harmless.
+- **Typing is two events, not the `input` method.** `block.method` / `input` answers `revision_too_low` (needs API revision 35; rexel speaks 24). A `block.event` paste followed by a `block.event` key works. The Enter key must carry text CR and codepoint 13, as a keyboard reports it; with empty text bash took the event and submitted nothing.
+- **`program_status` alone settles the health check.** It answers `not_found` for a missing block, so `describe_block` is gone. Its records are bare objects (`app`, `state`, `msg`, `title`, `id`, `owner`), with no `{id, record}` wrapper; this Claude's block reports `claude-code: working`, a plain shell reports none (`idle`).
+- **Verified:** the label under `info.label` on both servers; the 13 actions with schemas; a typed connect line arriving in this Claude's prompt and accepted in 63 ms; every action, including `content` of a 400 KB multibyte buffer paged into a byte-identical file in 0.6 s, `edit` applied, pending and stale, and `eval` errors as `eval_error`; health, mode-line and list; closing from Emacs (`link_closed`, record dropped) and from the agent; and across machines, a laptop shell linked through the laptop's server whose `content` of `init.el` arrived byte-identical on the laptop.
+- `emacs-link help` lists each action's arguments; the live run needed `directory`'s `dir` and nothing showed it.
 
 ## Settled after the builder check *(all my calls)*
 

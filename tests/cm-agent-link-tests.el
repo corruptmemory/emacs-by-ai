@@ -45,6 +45,8 @@
                ((symbol-function 'cm/agent-link--conn-host) (lambda (_conn) nil))
                ((symbol-function 'cm/agent-link--request)
                 (lambda (&rest _) (error "No Rex server in tests")))
+               ((symbol-function 'cm/agent-link--session-request)
+                (lambda (&rest _) (error "No Rex server in tests")))
                ((symbol-function 'cm/agent-link--connections) (lambda () nil))
                ((symbol-function 'cm/agent-link--conn-ready-p) (lambda (_conn) t))
                ((symbol-function 'cm/agent-link--block-location)
@@ -386,11 +388,12 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
     (setf (cm/agent-link-host link) host)
     link))
 
-(defun cm/agent-link-test--answers (describe program)
-  "Return a request stub answering with DESCRIBE and PROGRAM, each (RESULT . ERR)."
-  (lambda (_conn method _payload callback)
-    (let ((answer (if (equal method "session.describe_block") describe program)))
-      (funcall callback (car answer) (cdr answer)))))
+(defun cm/agent-link-test--answers (program)
+  "Return a session-request stub answering with PROGRAM, a (RESULT . ERR)."
+  (lambda (_conn _sid method payload callback)
+    (should (equal method "block.method"))
+    (should (equal (alist-get 'method payload) "program_status"))
+    (funcall callback (car program) (cdr program))))
 
 (defconst cm/agent-link-test--claude
   '((records . [((app . "claude-code") (state . "working") (kind . "agent"))])))
@@ -411,8 +414,8 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link)))
       (setf (cm/agent-link-failures link) 2 (cm/agent-link-state link) 'retrying)
-      (cl-letf (((symbol-function 'cm/agent-link--request)
-                 (cm/agent-link-test--answers '(t) (cons cm/agent-link-test--claude nil))))
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                 (cm/agent-link-test--answers (cons cm/agent-link-test--claude nil))))
         (cm/agent-link--check link))
       (should (eq (cm/agent-link-state link) 'ok))
       (should (= (cm/agent-link-failures link) 0))
@@ -420,18 +423,33 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
       (should-not cm/agent-link--checking)
       (should (equal (length cm/agent-link-test--timers) 1)))))
 
+(ert-deftest cm/agent-link-check-one-program-status-request ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link)) calls)
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest args) (push args calls)
+                   (funcall (nth 4 args) cm/agent-link-test--claude nil))))
+        (cm/agent-link--check link))
+      (should (= (length calls) 1))
+      (pcase-let ((`(,conn ,sid ,method ,payload ,_cb) (car calls)))
+        (should (eq conn 'test-conn))
+        (should (equal sid "s1"))
+        (should (equal method "block.method"))
+        (should (equal payload '((session_id . "s1") (block_id . "b1")
+                                 (method . "program_status"))))))))
+
 (ert-deftest cm/agent-link-check-idle ()
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link)))
-      (cl-letf (((symbol-function 'cm/agent-link--request)
-                 (cm/agent-link-test--answers '(t) '(((records . []))))))
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                 (cm/agent-link-test--answers '(((records . []))))))
         (cm/agent-link--check link))
       (should (eq (cm/agent-link-state link) 'idle))
       (should (equal (cm/agent-link-reason link) "no agent running"))
       (should-not (cm/agent-link-program link))
       ;; An agent reporting again turns it ok.
-      (cl-letf (((symbol-function 'cm/agent-link--request)
-                 (cm/agent-link-test--answers '(t) (cons cm/agent-link-test--claude nil))))
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                 (cm/agent-link-test--answers (cons cm/agent-link-test--claude nil))))
         (cm/agent-link--check link))
       (should (eq (cm/agent-link-state link) 'ok))
       (should-not (cm/agent-link-reason link)))))
@@ -439,18 +457,18 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
 (ert-deftest cm/agent-link-check-terminal-closed ()
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link)))
-      (cl-letf (((symbol-function 'cm/agent-link--request)
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
                  (cm/agent-link-test--answers
-                  '(nil . ((code . "not_found") (message . "gone"))) nil)))
+                  '(nil . ((code . "not_found") (message . "gone"))))))
         (cm/agent-link--check link))
       (should (eq (cm/agent-link-state link) 'broken))
       (should (equal (cm/agent-link-reason link) "terminal closed"))
       (should (= (cm/agent-link-failures link) 0))
       ;; Another error counts as a failure instead.
       (let ((other (cm/agent-link--add 'test-conn "s1" "b2" "other")))
-        (cl-letf (((symbol-function 'cm/agent-link--request)
+        (cl-letf (((symbol-function 'cm/agent-link--session-request)
                    (cm/agent-link-test--answers
-                    '(nil . ((code . "internal") (message . "boom"))) nil)))
+                    '(nil . ((code . "conflict") (message . "not attached"))))))
           (cm/agent-link--check other))
         (should (eq (cm/agent-link-state other) 'retrying))
         (should (= (cm/agent-link-failures other) 1))))))
@@ -481,8 +499,8 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
             (cm/agent-link-reason link) "unreachable"
             (cm/agent-link-failures link) 6
             (cm/agent-link-next-check link) (+ cm/agent-link-test--now 60))
-      (cl-letf (((symbol-function 'cm/agent-link--request)
-                 (cm/agent-link-test--answers '(t) (cons cm/agent-link-test--claude nil))))
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                 (cm/agent-link-test--answers (cons cm/agent-link-test--claude nil))))
         (cm/agent-link--tick)
         (should (eq (cm/agent-link-state link) 'broken))
         (cl-incf cm/agent-link-test--now 60)
@@ -494,8 +512,8 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link))
           callbacks)
-      (cl-letf (((symbol-function 'cm/agent-link--request)
-                 (lambda (_conn _method _payload callback) (push callback callbacks))))
+      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                 (lambda (_conn _sid _method _payload callback) (push callback callbacks))))
         (cm/agent-link--check link)
         (should (memq link cm/agent-link--checking))
         (let ((timeout (seq-find (lambda (timer) (null (nth 1 timer)))

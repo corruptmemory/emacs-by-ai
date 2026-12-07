@@ -135,7 +135,8 @@ An application error is a result `{"error": {"code": ..., "message": ...}}`;
 
 Emacs checks every link each 20 seconds. After a failure the next check
 waits 2, 4, 8, 16, 32, then 60 seconds; the sixth failure in a row makes the
-link `broken` ("unreachable").
+link `broken` ("unreachable"). A check is one `program_status` request; a
+vanished block (`not_found`) makes the link `broken` ("terminal closed").
 
 | State | Meaning |
 |---|---|
@@ -166,7 +167,7 @@ unmark, `x` closes the marked links, `g` refreshes, `c` sets the current link.
 Client actions need a rexel with the patch (branch `client-actions` in
 `straight/repos/rexel`, not pushed). It adds `rexel-client-label`,
 `rexel-client-actions`, `rexel-client-actions-update` and the public helpers
-`rexel-request`, `rexel-connections`, `rexel-connection-host`,
+`rexel-request`, `rexel-request-in-session`, `rexel-connections`, `rexel-connection-host`,
 `rexel-connection-ready-p`, `rexel-block-location`, `rexel-block-buffer`
 (optional CONN) and `rexel-show-block`. This repo calls rexel only through
 those, via the adapter functions in `cm-agent-link.el`; never advise rexel's
@@ -174,7 +175,9 @@ private functions. Without the patch the link commands signal a `user-error`
 ("rexel has no client actions; update rexel"). The patch hot-reloads: load it
 and call `rexel-client-actions-update` to set the label and declare the
 actions on open connections. The label reaches the server in the hello,
-at the next reconnect.
+at the next reconnect. Requests that name a session (the health check, typing
+the connect line, a push) go through `rexel-request-in-session`, because Rex
+answers them only on a connection attached to that session.
 
 ## Same machine
 

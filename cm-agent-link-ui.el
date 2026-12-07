@@ -30,8 +30,8 @@ Rex reports afterwards is shown as a message."
   (let ((conn (or (cm/agent-link--conn-for-host (cm/agent-link-host link))
                   (user-error "Server of %s is unreachable" (cm/agent-link-name link))))
         (name (cm/agent-link-name link)))
-    (cm/agent-link--request
-     conn "block.method"
+    (cm/agent-link--session-request
+     conn (cm/agent-link-session-id link) "block.method"
      `((session_id . ,(cm/agent-link-session-id link))
        (block_id . ,(cm/agent-link-block-id link))
        (method . "input")

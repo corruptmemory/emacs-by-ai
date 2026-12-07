@@ -21,6 +21,7 @@
 
 (declare-function project-root "project")
 (declare-function rexel-request "rexel")
+(declare-function rexel-request-in-session "rexel")
 (declare-function rexel-connections "rexel")
 (declare-function rexel-connection-host "rexel")
 (declare-function rexel-connection-ready-p "rexel")
@@ -83,6 +84,13 @@ Errors of the hook are shown as messages."
   "Call METHOD of Rex's control API with PAYLOAD on the connection CONN.
 CALLBACK receives the result and the error object, one of them nil."
   (rexel-request conn method payload callback))
+
+(defun cm/agent-link--session-request (conn sid method payload callback)
+  "Call METHOD with PAYLOAD, a request about session SID, on CONN.
+CALLBACK receives the result and the error object, one of them nil.
+Rex answers such requests only on a connection attached to SID, so
+rexel attaches for the time when CONN is not."
+  (rexel-request-in-session conn sid method payload callback))
 
 (defun cm/agent-link--connections ()
   "Return rexel's open, welcomed server connections."
@@ -250,7 +258,7 @@ The last value also spaces the checks of a `broken' link.")
   "Seconds a link may stay `pending' before it is `broken'.")
 
 (defconst cm/agent-link--closed-code "not_found"
-  "Error code `session.describe_block' gives for a block that is gone.")
+  "Error code `block.method' gives for a block that is gone.")
 
 (defvar cm/agent-link--timer nil
   "The repeating timer that runs `cm/agent-link--tick', or nil.")
@@ -336,8 +344,8 @@ Return nil when no record names an app."
 (defun cm/agent-link--check (link)
   "Check LINK's health asynchronously and record the outcome.
 With no ready connection to the link's server, count a failure and ask
-for a redial.  Otherwise ask Rex whether the block exists, then for its
-program status.  A check that has no answer within
+for a redial.  Otherwise ask Rex for the block's program status; a block
+that is gone breaks the link.  A check that has no answer within
 `cm/agent-link--check-timeout' seconds counts as one failure, and an
 answer after that is ignored."
   (let ((conn (cm/agent-link--conn-for-host (cm/agent-link-host link))))
@@ -345,9 +353,7 @@ answer after that is ignored."
         (progn (cm/agent-link--record-failure link "server unreachable")
                (cm/agent-link--redial (cm/agent-link-host link)))
       (setf (cm/agent-link-conn link) conn)
-      (let ((done nil) (timer nil)
-            (where `((session_id . ,(cm/agent-link-session-id link))
-                     (block_id . ,(cm/agent-link-block-id link)))))
+      (let ((done nil) (timer nil))
         (cl-labels
             ((settle (fn)
                (unless done
@@ -358,31 +364,29 @@ answer after that is ignored."
                    (funcall fn))))
              (fail (reason)
                (settle (lambda () (cm/agent-link--record-failure link reason))))
-             (ask (method payload callback)
-               (condition-case err
-                   (cm/agent-link--request conn method payload callback)
-                 (error (fail (format "%s: %s" method
-                                      (error-message-string err))))))
              (on-program (result err)
-               (if err
-                   (fail (format "program_status: %s" (alist-get 'message err)))
-                 (settle (lambda ()
-                           (let ((program (cm/agent-link--program-state result)))
-                             (setf (cm/agent-link-program link) program)
-                             (cm/agent-link--record-ok link (and program t)))))))
-             (on-block (_result err)
                (cond
                 (done)
                 ((equal (cm/agent-link--error-code err) cm/agent-link--closed-code)
                  (settle (lambda () (cm/agent-link--break link "terminal closed"))))
-                (err (fail (format "describe_block: %s" (alist-get 'message err))))
-                (t (ask "block.method"
-                        `(,@where (method . "program_status"))
-                        #'on-program)))))
+                (err (fail (format "program_status: %s" (alist-get 'message err))))
+                (t (settle (lambda ()
+                             (let ((program (cm/agent-link--program-state result)))
+                               (setf (cm/agent-link-program link) program)
+                               (cm/agent-link--record-ok link (and program t)))))))))
           (push link cm/agent-link--checking)
           (setq timer (run-at-time cm/agent-link--check-timeout nil
                                    (lambda () (fail "no answer"))))
-          (ask "session.describe_block" where #'on-block))))))
+          (condition-case err
+              (cm/agent-link--session-request
+               conn (cm/agent-link-session-id link)
+               "block.method"
+               `((session_id . ,(cm/agent-link-session-id link))
+                 (block_id . ,(cm/agent-link-block-id link))
+                 (method . "program_status"))
+               #'on-program)
+            (error (fail (format "program_status: %s"
+                                 (error-message-string err))))))))))
 
 (defun cm/agent-link--tick ()
   "Check every link whose next check is due, and age the `pending' ones.

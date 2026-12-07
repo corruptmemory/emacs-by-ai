@@ -37,6 +37,44 @@
       (kill-buffer fbuf)
       (delete-file tmp))))
 
+(unless (fboundp 'ghostel-mode)
+  (define-derived-mode ghostel-mode fundamental-mode "Ghostel-stub"
+    "Stub terminal mode for tests."))
+
+(define-derived-mode cm-ai-t-term-mode ghostel-mode "T"
+  "Terminal mode for tests.")
+
+(ert-deftest cm/ai-resolve-buffer-skips-terminal ()
+  (let ((file (generate-new-buffer "cm-ai-t-file"))
+        (term (generate-new-buffer "cm-ai-t-term")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (with-current-buffer term (cm-ai-t-term-mode))
+          (let* ((w1 (selected-window))
+                 (w2 (split-window)))
+            (set-window-buffer w1 file)
+            (set-window-buffer w2 term)
+            (select-window w1)
+            (select-window w2)
+            (should (cm/ai--terminal-buffer-p term))
+            (should-not (cm/ai--terminal-buffer-p file))
+            (should (eq (cm/ai--resolve-buffer nil) file))
+            (select-window w1)
+            (should (eq (cm/ai--resolve-buffer nil) file))))
+      (kill-buffer file)
+      (kill-buffer term))))
+
+(ert-deftest cm/ai-resolve-buffer-all-terminals ()
+  (let ((term (generate-new-buffer "cm-ai-t-term")))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (with-current-buffer term (cm-ai-t-term-mode))
+          (set-window-buffer (selected-window) term)
+          (should (eq (cm/ai--resolve-buffer nil) term)))
+      (kill-buffer term))))
+
 (ert-deftest cm/ai-pkg-ref-writes-file ()
   (let* ((cm/ai-exchange-dir (file-name-as-directory (make-temp-file "cmaix" t)))
          (p (cm/ai--pkg-ref "hello world" :buffer "x")))

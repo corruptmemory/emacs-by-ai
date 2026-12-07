@@ -10,6 +10,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'seq)
 (require 'json)
 (require 'server)
 (require 'diff-mode)
@@ -71,12 +72,38 @@ Any signal is converted to an `error' package instead of propagating."
      (error (cm/ai-pkg 'error (list :code (car err)
                                     :message (error-message-string err))))))
 
+(defun cm/ai--terminal-buffer-p (buffer)
+  "Return non-nil when BUFFER's major mode derives from `ghostel-mode'."
+  (and (buffer-live-p buffer)
+       (provided-mode-derived-p
+        (buffer-local-value 'major-mode buffer) 'ghostel-mode)))
+
+(defun cm/ai--editing-buffer ()
+  "Return the buffer Jim is looking at, skipping terminal buffers.
+That is the selected window's buffer unless it is a terminal, else the
+buffer of the most recently used window showing a non-terminal buffer
+\(the selected frame's windows first, then other frames'), else the
+selected window's buffer."
+  (let ((selected (window-buffer (selected-window))))
+    (if (not (cm/ai--terminal-buffer-p selected))
+        selected
+      (let* ((frames (cons (selected-frame) (delq (selected-frame) (frame-list))))
+             (found nil))
+        (while (and frames (not found))
+          (setq found
+                (seq-find (lambda (win)
+                            (not (cm/ai--terminal-buffer-p (window-buffer win))))
+                          (sort (window-list (pop frames) 'never)
+                                (lambda (a b)
+                                  (> (window-use-time a) (window-use-time b)))))))
+        (if found (window-buffer found) selected)))))
+
 (defun cm/ai--resolve-buffer (target)
   "Resolve TARGET to a live buffer, or nil.
 TARGET is a buffer name, a file path (its visiting buffer), or nil for the
-focused window's buffer."
+buffer Jim is looking at (see `cm/ai--editing-buffer')."
   (cond
-   ((null target) (window-buffer (selected-window)))
+   ((null target) (cm/ai--editing-buffer))
    ((get-buffer target))
    ((and (stringp target) (find-buffer-visiting target)))
    (t nil)))
@@ -157,26 +184,72 @@ Return a `ref' package."
                              :mode (symbol-name major-mode)
                              :file (or (buffer-file-name) ""))))))))
 
+(defun cm/ai--text-result (beg end)
+  "Return (TEXT START-LINE END-LINE) for the current buffer's BEG..END.
+END-LINE is the line of the last character of the text, or of END when
+the text is empty."
+  (let ((last (if (and (> end beg) (eq (char-before end) ?\n)) (1- end) end)))
+    (list (buffer-substring-no-properties beg end)
+          (line-number-at-pos beg)
+          (line-number-at-pos last))))
+
+(defun cm/ai--text-paragraph ()
+  "Return (TEXT START-LINE END-LINE) for the paragraph at point."
+  (save-excursion
+    (let ((beg (progn (backward-paragraph) (skip-chars-forward "\n") (point)))
+          (end (progn (forward-paragraph) (skip-chars-backward "\n") (point))))
+      (cm/ai--text-result beg end))))
+
+(defun cm/ai--text-line ()
+  "Return (TEXT START-LINE END-LINE) for the line at point."
+  (cm/ai--text-result (line-beginning-position) (line-end-position)))
+
+(defun cm/ai--text-region-or-paragraph ()
+  "Return (TEXT START-LINE END-LINE) for the active region, else the paragraph."
+  (if (use-region-p)
+      (cm/ai--text-result (region-beginning) (region-end))
+    (cm/ai--text-paragraph)))
+
+(defun cm/ai--text-org-subtree ()
+  "Return (TEXT START-LINE END-LINE) for the org subtree at point.
+Return nil when the buffer is not in `org-mode'."
+  (when (derived-mode-p 'org-mode)
+    (save-excursion
+      (org-back-to-heading t)
+      (let ((beg (point)))
+        (org-end-of-subtree t t)
+        (cm/ai--text-result beg (point))))))
+
+(defun cm/ai--text-nearby (n)
+  "Return (TEXT START-LINE END-LINE) for N lines around point.
+Each line carries its number, and the current line is marked with an arrow."
+  (let* ((cur (line-number-at-pos))
+         (beg (save-excursion (forward-line (- n)) (line-beginning-position)))
+         (end (save-excursion (forward-line n) (line-end-position)))
+         (first (line-number-at-pos beg))
+         (lines (split-string (buffer-substring-no-properties beg end) "\n"))
+         (out nil))
+    (dotimes (i (length lines))
+      (let ((lnum (+ first i)))
+        (push (format "%s %4d: %s" (if (= lnum cur) "→" " ") lnum (nth i lines))
+              out)))
+    (list (mapconcat #'identity (nreverse out) "\n")
+          first (+ first (1- (length lines))))))
+
 (cl-defun cm/ai-paragraph-at-point (&optional target &key as)
   "Return a text package with the paragraph at point in TARGET."
   (cm/ai-with-package
     (cm/ai--on-target target
-      (save-excursion
-        (let ((beg (progn (backward-paragraph) (skip-chars-forward "\n") (point)))
-              (end (progn (forward-paragraph) (skip-chars-backward "\n") (point))))
-          (cm/ai--render (apply #'cm/ai-pkg 'text
-                                (buffer-substring-no-properties beg end)
-                                (cm/ai--meta))
-                         as))))))
+      (cm/ai--render (apply #'cm/ai-pkg 'text
+                            (car (cm/ai--text-paragraph)) (cm/ai--meta))
+                     as))))
 
 (cl-defun cm/ai-line-at-point (&optional target &key as)
   "Return a text package with the current line in TARGET."
   (cm/ai-with-package
     (cm/ai--on-target target
       (cm/ai--render (apply #'cm/ai-pkg 'text
-                            (buffer-substring-no-properties
-                             (line-beginning-position) (line-end-position))
-                            (cm/ai--meta))
+                            (car (cm/ai--text-line)) (cm/ai--meta))
                      as))))
 
 (cl-defun cm/ai-region-or-paragraph (&optional target &key as)
@@ -184,12 +257,7 @@ Return a `ref' package."
   (cm/ai-with-package
     (cm/ai--on-target target
       (let* ((region-p (use-region-p))
-             (text (if region-p
-                       (buffer-substring-no-properties (region-beginning) (region-end))
-                     (save-excursion
-                       (let ((beg (progn (backward-paragraph) (skip-chars-forward "\n") (point)))
-                             (end (progn (forward-paragraph) (skip-chars-backward "\n") (point))))
-                         (buffer-substring-no-properties beg end))))))
+             (text (car (cm/ai--text-region-or-paragraph))))
         (cm/ai--render (apply #'cm/ai-pkg 'elisp
                               (list :scope (if region-p 'region 'paragraph)
                                     :text text :chars (length text))
@@ -200,38 +268,21 @@ Return a `ref' package."
   "Return a text package with the org subtree at point, or a not-org-mode error."
   (cm/ai-with-package
     (cm/ai--on-target target
-      (if (not (derived-mode-p 'org-mode))
-          (cm/ai-pkg 'error (list :code 'not-org-mode
-                                  :message "Target buffer is not in org-mode"))
-        (save-excursion
-          (org-back-to-heading t)
-          (let ((beg (point)))
-            (org-end-of-subtree t t)
-            (cm/ai--render (apply #'cm/ai-pkg 'text
-                                  (buffer-substring-no-properties beg (point))
-                                  (cm/ai--meta))
-                           as)))))))
+      (let ((found (cm/ai--text-org-subtree)))
+        (if (not found)
+            (cm/ai-pkg 'error (list :code 'not-org-mode
+                                    :message "Target buffer is not in org-mode"))
+          (cm/ai--render (apply #'cm/ai-pkg 'text (car found) (cm/ai--meta))
+                         as))))))
 
 (cl-defun cm/ai-nearby-lines (&optional target n &key as)
   "Return a text package: N lines (default 5) around point in TARGET.
 The current line is marked with an arrow."
   (cm/ai-with-package
     (cm/ai--on-target target
-      (let* ((n (or n 5))
-             (cur (line-number-at-pos))
-             (beg (save-excursion (forward-line (- n)) (point)))
-             (end (save-excursion (forward-line (1+ n)) (point)))
-             (lines (split-string (buffer-substring-no-properties beg end) "\n"))
-             (start-line (- cur n))
-             (out '()))
-        (dotimes (i (length lines))
-          (let* ((lnum (+ start-line i))
-                 (prefix (if (= lnum cur) "→" " ")))
-            (push (format "%s %4d: %s" prefix lnum (nth i lines)) out)))
-        (cm/ai--render (apply #'cm/ai-pkg 'text
-                              (mapconcat #'identity (nreverse out) "\n")
-                              (cm/ai--meta))
-                       as)))))
+      (cm/ai--render (apply #'cm/ai-pkg 'text
+                            (car (cm/ai--text-nearby (or n 5))) (cm/ai--meta))
+                     as))))
 
 (declare-function org-end-of-subtree "org")
 

@@ -274,8 +274,10 @@ other machines' servers through `rex hosts` (see **Other machines** below).
   text asks the agent to work through that review's open threads, with this
   guide's absolute path. That lets an agent in any repo find the protocol.
   With linked agents it asks which one receives the text; with none, it
-  pastes into a picked Rex block. It asks first when that block's agent is
-  not running. See [ai-bridge](ai-bridge.md) for agent links.
+  pastes into a picked Rex block. It asks first unless the agent is known to
+  run: a link that is `ok` with a reported program, or a picked block whose
+  buffer reports an agent program. See [ai-bridge](ai-bridge.md) for agent
+  links.
 - **Other machines:** rexel also offers the hosts `rex hosts` knows: on the
   desktop that is `laptop`, on the laptop `desktop`.
   - `M-x rexel-attach` and `M-x rexel-new-session` ask `Rex host:` once more

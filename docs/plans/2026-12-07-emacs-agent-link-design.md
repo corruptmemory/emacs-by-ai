@@ -126,7 +126,7 @@ Closed tokens are remembered (in a small set) so a late call learns "closed", no
 The connect line is itself a runnable command with a comment, so it works for Claude, Codex, or a human at a shell:
 
 ```
-emacs-link accept --emacs emacs-259883@godlike-omarchy --token 9f2c…  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`.
+emacs-link accept --emacs 'emacs-259883@godlike-omarchy' --token '9f2c…'  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`.
 ```
 
 **Accepting:** the agent runs it; `emacs-link` calls `emacs.link.accept` with the token and `-b $REX_BLOCK`; Emacs checks token and block, marks the link `ok`, and answers with its label, host, project root and action names. The agent's side saves the link (see §5). The mode-line turns from yellow to green.
@@ -148,8 +148,8 @@ Application errors travel *inside* the result as `{"error": {"code", "message"}}
 
 One timer runs while any link exists, every 20 s *(my call)*. For each link that is due:
 
-- its connection isn't open → ask rexel to dial that host again, count a failure;
-- else `block.method` / `program_status` on the agent's block, through `rexel-request-in-session`: it answers → `ok` or `idle` (failures reset); `not_found` → `broken` with reason "terminal closed" at once; no answer or another error → count a failure.
+- its connection isn't open → count a failure and, unless the link is already `broken`, ask rexel to dial that host again (quietly: the dial's messages stay out of the echo area);
+- else `block.method` / `program_status` on the agent's block, through `rexel-request-in-session`: it answers → `ok` or `idle` (failures reset); `not_found` (the block is gone) or `session_not_found` (the session is gone, as after its last tab closed) → `broken` with reason "terminal closed" at once; no answer or another error → count a failure.
 
 Failures back off: next check after 2, 4, 8, 16, 32, 60 s; while failing the link is `retrying` (yellow); after 6 failures in a row it's `broken` (red, reason "unreachable"). A `pending` link stays yellow for up to 10 minutes *(my call)*, then turns red ("never accepted"). Red links stay listed until Jim closes them; a red link that answers again goes back to `ok`. A successful call from the agent also marks its link `ok`.
 
@@ -252,11 +252,11 @@ All under `emacs.`, all requiring `token`; arrays in results are vectors. `buffe
 
 ## Settled after the builder check *(all my calls)*
 
-1. **The default buffer is what Jim is looking at, not the terminal.** Claude now runs in a ghostel buffer inside Emacs, so when Jim types to it the selected window *is* the terminal. With no `buffer` argument, readers use the selected window's buffer unless it is a terminal (derived from `ghostel-mode`), else the most recently used window, on the selected frame first, then on other frames, showing a non-terminal buffer. An active region in that buffer counts. The change goes into `cm/ai--resolve-buffer` itself, so `emacs-send` gets it too.
+1. **The default buffer is what Jim is looking at, not the terminal.** Claude now runs in a ghostel buffer inside Emacs, so when Jim types to it the selected window *is* the terminal. With no `buffer` argument, readers use the selected window's buffer unless it is a terminal (derived from `ghostel-mode`), else the most recently used window showing a non-terminal buffer on any frame on screen (visible, and not a child frame such as eldoc-box's popup). An active region in that buffer counts. The change goes into `cm/ai--resolve-buffer` itself, so `emacs-send` gets it too.
 2. **A link belongs to the terminal block, and knows whether an agent runs there.**
    - The health check also asks the block's `program_status`. A block whose records name no agent app is `idle`: yellow, reason "no agent running", with no retries. It turns green when an agent reports again.
    - A restarted agent in the same block inherits the link through `emacs-link list`. That's intended: the terminal is the identity.
-   - `cm/agent-push` to an `idle` link asks `y-or-n-p` first, because the paste would otherwise run as a shell command.
+   - `cm/agent-push` asks `y-or-n-p` first unless the agent is known to run (an `ok` link with a reported program, or, with no links, a block whose buffer reports an agent program), because the paste would otherwise run as a shell command. It refuses text over 256 KiB of UTF-8.
    - Verify live that a plain shell block has no records and this Claude's block has `claude-code` records. Whether records clear when Claude exits can't be tested without ending this session; if they don't, `idle` simply never shows.
 3. **Agent permissions are not part of the build.** Under Jim's auto mode, `emacs-link` runs like any other command. An allow rule such as `Bash(emacs-link *)` in `~/.claude/settings.json` would remove prompts, but it changes Jim's settings, so it's offered to him at the end. Agents in a sandbox that blocks the Rex socket or `~/.local/state` (Codex's defaults, possibly) are unsupported in this version.
 4. **Sizes stay conservative and untested above 64 KiB.** Testing for the real limit would detach every terminal in Jim's Emacs each time it overshoots.

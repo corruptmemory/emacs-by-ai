@@ -16,8 +16,9 @@ Design: `docs/plans/2026-12-07-emacs-agent-link-design.md`.
 
 A link ties one agent's Rex terminal block to one Emacs. It is a record of
 the block, the Emacs label (`emacs-<PID>@<system-name>`) and a token. The
-agent calls Emacs through Rex client actions (`rex call emacs.ACTION`, which
-`emacs-link` wraps); Emacs answers from `cm-agent-actions.el`. Links do not
+agent calls Emacs through Rex client actions (`rex -C LABEL do
+emacs.ACTION`, which `emacs-link` wraps); Emacs answers from
+`cm-agent-actions.el`. Links do not
 survive an Emacs restart: a new Emacs has a new label.
 
 Files:
@@ -34,20 +35,25 @@ Files:
 `C-c a l` (`cm/agent-link`) picks a Rex terminal block and types this line
 into it:
 
-    emacs-link accept --emacs emacs-<PID>@<host> --token TOKEN  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`.
+    emacs-link accept --emacs 'emacs-<PID>@<host>' --token 'TOKEN'  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`.
 
 An agent that sees that line in its input runs it, then runs
 `emacs-link help`. `accept` completes the link and the record becomes `ok`.
 A link still `pending` after 600 seconds becomes `broken` ("never
-accepted"). `C-c a k` (`cm/agent-unlink`) closes a link; the agent's record
-expires on its own after 300 seconds unreachable.
+accepted"). `C-c a k` (`cm/agent-unlink`) closes a link: the agent's next
+call answers `link_closed`, and `emacs-link` drops the record then. A record
+whose Emacs is gone (it quit, so Rex no longer reaches its label) is dropped
+at the first call after 300 seconds unreachable.
 
 ### `emacs-link` (agent side)
 
 Records live in `${XDG_STATE_HOME:-~/.local/state}/emacs-link`, one per
 link, keyed by the agent's block. The block defaults to `$REX_BLOCK`
 (`--block`). `--emacs LABEL` can be left out when the block has one link.
-`emacs-link --install` symlinks the script into `~/.local/bin`.
+A label has only letters, digits, `.`, `_`, `@` and `-` and does not start
+with `.`; `emacs-link` refuses any other (exit 2). `emacs-link --install`
+symlinks the script into `~/.local/bin`; where `emacs-link` is not yet on
+`PATH`, run `~/.config/emacs/scripts/emacs-link --install`.
 
 | Subcommand | Does |
 |---|---|
@@ -73,7 +79,7 @@ link, keyed by the agent's block. The block defaults to `$REX_BLOCK`
 
 All actions take the token (added by `emacs-link call`). `buffer` is a buffer
 name or file path and defaults to the buffer Jim is looking at, never a
-terminal.
+terminal; `edit` requires it.
 
 | Action | Arguments | Result |
 |---|---|---|
@@ -83,10 +89,11 @@ terminal.
 | `content` | `buffer?` | buffer, file, mode, tick, `files.content` |
 | `project` | `buffer?` or `dir?` | root, name, git state, changed paths (max 200), the project's file buffers with flymake counts |
 | `directory` | `dir` | entries with type, size, mtime, open, modified (max 500) |
-| `edit` | `buffer?`, `tick`, `text` (or staged), `review?` (auto, force, skip) | applied, pending or a `stale_buffer` error |
+| `edit` | `buffer`, `tick`, `text` (or staged), `review?` (auto, force, skip) | applied, pending or a `stale_buffer` error |
 | `eval` | `expr` | value, the `prin1` of the result |
 
-- `edit` takes the whole new buffer text and the `tick` from a read. A small
+- `edit` takes the buffer, the whole new buffer text and the `tick` from a
+  read of that buffer; without `buffer` it answers `bad_args`. A small
   edit (one hunk, at most 8 lines) applies at once (`status: applied`). A
   larger one, a read-only buffer or `review=force` shows a review buffer and
   returns `status: pending` with `review_buffer`; the edit is not applied
@@ -101,7 +108,8 @@ Results are JSON: alists as objects, vectors as arrays. A result with a
 `files` key holds content too big or too raw for JSON; `emacs-link call`
 writes each entry to `/tmp/emacs-link-$UID` (`--files-dir`) and replaces it
 with the local path in the printed result. Those paths belong to the agent's
-machine, so a remote agent reads its own copy.
+machine, so a remote agent reads its own copy. Before it writes one,
+`emacs-link` deletes that Emacs's delivered files over 60 minutes old.
 
 - A result over 131072 bytes is paged in slices of 98304 raw bytes
   (base64 per page); `emacs-link` fetches and joins them.
@@ -121,7 +129,7 @@ An application error is a result `{"error": {"code": ..., "message": ...}}`;
 | `no_link` | The token matches no link |
 | `link_closed` | Jim closed the link; stop calling |
 | `wrong_block` | The token belongs to another block than the caller's |
-| `unknown_target` | The buffer or directory does not resolve |
+| `unknown_target` | The buffer does not resolve (a bad directory is `bad_args`) |
 | `stale_buffer` | The edit's tick is behind the buffer; read again |
 | `unsupported` | No such action |
 | `bad_args` | Missing or malformed arguments |
@@ -135,8 +143,10 @@ An application error is a result `{"error": {"code": ..., "message": ...}}`;
 
 Emacs checks every link each 20 seconds. After a failure the next check
 waits 2, 4, 8, 16, 32, then 60 seconds; the sixth failure in a row makes the
-link `broken` ("unreachable"). A check is one `program_status` request; a
-vanished block (`not_found`) makes the link `broken` ("terminal closed").
+link `broken` ("unreachable"); a `broken` link is checked every 60 seconds
+but dials no server. A check is one `program_status` request; a vanished
+block (`not_found`) or session (`session_not_found`, as after its last tab
+closed) makes the link `broken` ("terminal closed").
 
 | State | Meaning |
 |---|---|
@@ -160,7 +170,10 @@ it opens the list.
 
 In `*Agent Links*`: `RET` shows the block, `k` closes, `m`/`u` mark and
 unmark, `x` closes the marked links, `g` refreshes, `c` sets the current link.
-`cm/agent-push` with no links offers a transient one to a picked block.
+`cm/agent-push` with no links offers a transient one to a picked block. It
+asks before pasting unless the agent is known to run: a link that is `ok`
+with a reported program, or, with no links, a block whose buffer reports an
+agent program. Typing refuses text over 262144 bytes of UTF-8.
 
 ### The rexel patch
 
@@ -182,7 +195,8 @@ attachment, the request attaches the connection and leaves it attached (a
 detach could overtake the next request).
 Typing into a block is two `block.event` calls, a paste and then an Enter key
 event; the terminal's `input` method needs control API revision 35 and rexel
-speaks 24.
+speaks 24. When the two are not both answered within 10 seconds, a message
+says typing did not finish.
 
 ## Same machine
 

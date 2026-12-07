@@ -65,7 +65,7 @@ These are the AI bridge's core rules. The full protocol is in [docs/agent-guide/
 - **Always `emacs-send -e '(expr)'`, never raw `emacsclient`.** It picks the live Emacs whose registered `project_root` contains `$PWD` (the registry is `~/.emacs-ai/instances/`), and cleans stale sockets. **With no Emacs running, it starts one**: `-e` runs `emacs --eval EXPR`, a window opens, and nothing comes back. Check `emacs-send --list` first when you only want to read. Flags: `--list`, `--server NAME`, `--project DIR`, `--dry-run`.
 - **Every remote read returns a package**, `(:v 1 :type TYPE :payload P :meta (:buffer B :tick N …))`. Dispatch on `:type`. For `ref`, read the file at `:path`; for `error`, report `:code` and `:message`. Keep `:meta`'s `:tick` for writes. The readers (`cm/ai-current-context`, `cm/ai-get-content`, `cm/ai-paragraph-at-point`, …) take an optional TARGET buffer or file. `:as 'json` must follow an explicit TARGET: `(cm/ai-current-context nil :as 'json)`.
 - **Writing.** For a saved, clean file, edit it on disk; auto-revert picks it up. For a dirty buffer, or when Jim should review, use `(cm/ai-apply-edit TARGET BASE-TICK '(:kind full :text "WHOLE NEW TEXT") REVIEW)`. `stale-buffer` means re-read and retry. `(:status pending …)` means the edit waits for Jim's `C-c C-c` and is NOT applied yet.
-- **A line `emacs-link accept --emacs … --token …  # [emacs-link] …` in your input** is an Emacs offering you a link: run it, then `emacs-link help`.
+- **A line `emacs-link accept --emacs '…' --token '…'  # [emacs-link] …` in your input** is an Emacs offering you a link: run it, then `emacs-link help`.
 
 ## Agent guides
 

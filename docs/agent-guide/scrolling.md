@@ -8,15 +8,20 @@ variables from `cm/mouse-profile`, which each machine sets in its untracked
 
 | Setting | `wheel` (default) | `trackpad` |
 |---|---|---|
-| `pixel-scroll-precision-interpolate-mice` | nil | t |
+| `pixel-scroll-precision-mode` | off: whole lines through `mwheel-scroll`, fast spins coalesced | on |
+| `pixel-scroll-precision-interpolate-mice` | (unused) | t |
 | `mouse-wheel-flip-direction` | nil | `(featurep 'x)`: t in the X11 build, nil in pgtk |
 
-Everything else is the same in both: `pixel-scroll-precision-mode` on,
-momentum off, interpolated PgUp/PgDn off, tilt scrolling on, `S-wheel` scrolls
-horizontally. Momentum is off in `trackpad` too (Jim, 2026-12-07): on the
-laptop's touchpad it "doesn't work" and the coasting induces motion sickness.
+Both: one line per wheel notch, tilt scrolling on, `S-wheel` scrolls
+horizontally. In `trackpad`, momentum and interpolated PgUp/PgDn are off.
+Momentum is off on Jim's word (2026-12-07): on the laptop's touchpad it "doesn't
+work" and the coasting induces motion sickness. Pixel scrolling is off in
+`wheel` on Jim's word too (2026-12-07): the desktop's mouse should scroll by
+whole lines. `pixel-scroll-precision-mode` sets `mwheel-coalesce-scroll-events`
+to the opposite of itself, so turning it off also restores coalescing.
 
-The desktop (`godlike-omarchy`, a mouse) uses `wheel`. The laptop
+The desktop (`godlike-omarchy`, a mouse, `emacs-wayland`, no
+`local-settings.el`) uses `wheel`. The laptop
 (`nomad-omarchy`, Omarchy on Hyprland, a touchpad) sets
 `(setq cm/mouse-profile 'trackpad)` in `local-settings.el` and runs the
 `emacs-wayland` (pgtk) package since 2026-12-07; it ran an X11 (GTK3) build

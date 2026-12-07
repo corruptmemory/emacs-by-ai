@@ -426,9 +426,11 @@ handed a frame, so only act on windows whose buffer has `olivetti-mode'."
         (set-window-fringes window-or-frame (car fringes) (cadr fringes) t))))
   (advice-add 'olivetti-set-window :after #'cm/olivetti--fringes-outside-margins))
 
-;;;; Smooth scrolling (built-in pixel precision + horizontal wheel support).
+;;;; Scrolling: pixel precision for a touchpad, whole lines for a mouse wheel.
 (defun cm/apply-scrolling-profile ()
-  "Apply scrolling settings from `cm/mouse-profile'."
+  "Apply scrolling settings from `cm/mouse-profile'.
+The `trackpad' profile turns `pixel-scroll-precision-mode' on; any other
+profile turns it off, so a mouse wheel scrolls by whole lines."
   (pcase cm/mouse-profile
     ('trackpad
      (setq pixel-scroll-precision-use-momentum nil
@@ -444,16 +446,12 @@ handed a frame, so only act on windows whose buffer has `olivetti-mode'."
            mouse-wheel-scroll-amount '(1 ((shift) . hscroll))
            mouse-wheel-scroll-amount-horizontal 2))
     (_
-     ;; Wheel profile favors immediate response over interpolation.
-     (setq pixel-scroll-precision-use-momentum nil
-           pixel-scroll-precision-interpolate-page nil
-           pixel-scroll-precision-interpolate-mice nil
-           mouse-wheel-progressive-speed nil
+     (setq mouse-wheel-progressive-speed nil
            mouse-wheel-tilt-scroll t
            mouse-wheel-flip-direction nil
            mouse-wheel-scroll-amount '(1 ((shift) . hscroll))
            mouse-wheel-scroll-amount-horizontal 2)))
-  (pixel-scroll-precision-mode 1))
+  (pixel-scroll-precision-mode (if (eq cm/mouse-profile 'trackpad) 1 -1)))
 
 (cm/apply-scrolling-profile)
 

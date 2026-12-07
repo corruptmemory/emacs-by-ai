@@ -23,22 +23,35 @@
   (format "emacs-link accept --emacs %s --token %s  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`."
           (cm/agent-link-label) (cm/agent-link-token link)))
 
+(defconst cm/agent-link--enter-key
+  '((type . "key")
+    (payload . ((key . "enter") (mods . "") (consumed_mods . "") (text . "")
+                (unshifted_codepoint . 0) (composing . :false) (action . "press"))))
+  "The `block.event' event that presses Enter in a terminal block.")
+
 (defun cm/agent-link--type (link text)
-  "Paste TEXT into LINK's terminal block and press RET.
-Signal a `user-error' when the link's server is unreachable.  A failure
-Rex reports afterwards is shown as a message."
-  (let ((conn (or (cm/agent-link--conn-for-host (cm/agent-link-host link))
-                  (user-error "Server of %s is unreachable" (cm/agent-link-name link))))
-        (name (cm/agent-link-name link)))
-    (cm/agent-link--session-request
-     conn (cm/agent-link-session-id link) "block.method"
-     `((session_id . ,(cm/agent-link-session-id link))
-       (block_id . ,(cm/agent-link-block-id link))
-       (method . "input")
-       (args . ((parts . [((paste . ,text)) ((key . "enter"))]))))
-     (lambda (_result err)
-       (when err
-         (message "Agent %s: typing failed: %s" name (alist-get 'message err)))))))
+  "Paste TEXT into LINK's terminal block, then press Enter.
+Two `block.event' requests: the paste, and after it succeeds the Enter
+key.  The terminal's `input' method is not used, as it needs a newer
+control API revision than rexel speaks.  Signal a `user-error' when the
+link's server is unreachable.  A failure Rex reports afterwards is shown
+as a message, and a failed paste sends no Enter."
+  (let* ((conn (or (cm/agent-link--conn-for-host (cm/agent-link-host link))
+                   (user-error "Server of %s is unreachable" (cm/agent-link-name link))))
+         (name (cm/agent-link-name link))
+         (sid (cm/agent-link-session-id link))
+         (bid (cm/agent-link-block-id link)))
+    (cl-flet ((send (event then)
+                (cm/agent-link--session-request
+                 conn sid "block.event"
+                 `((session_id . ,sid) (block_id . ,bid) (event . ,event))
+                 (lambda (_result err)
+                   (if err
+                       (message "Agent %s: typing failed: %s" name
+                                (alist-get 'message err))
+                     (when then (funcall then)))))))
+      (send `((type . "paste") (payload . ((text . ,text))))
+            (lambda () (send cm/agent-link--enter-key nil))))))
 
 (defun cm/agent-link--ensure-available ()
   "Signal a `user-error' unless rexel offers client actions."

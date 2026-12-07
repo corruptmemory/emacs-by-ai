@@ -134,21 +134,39 @@
       (let ((err (should-error (cm/agent-link) :type 'user-error)))
         (should (equal (cadr err) "rexel has no client actions; update rexel"))))))
 
+(defun cm/agent-link-ui-test--event (sid bid event)
+  "Return the `block.event' payload for SID, BID and EVENT."
+  `((session_id . ,sid) (block_id . ,bid) (event . ,event)))
+
 (ert-deftest cm/agent-link-ui-type-payload ()
   (let ((link (cm/agent-link--make :host "box" :session-id "S" :block-id "B" :name "n"))
         calls)
     (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
               ((symbol-function 'cm/agent-link--session-request)
                (lambda (&rest args) (push args calls))))
-      (cm/agent-link--type link "TEXT"))
-    (should (= 1 (length calls)))
-    (pcase-let ((`(,conn ,sid ,method ,payload ,_cb) (car calls)))
-      (should (eq conn 'conn))
-      (should (equal sid "S"))
-      (should (equal method "block.method"))
-      (should (equal payload
-                     '((session_id . "S") (block_id . "B") (method . "input")
-                       (args . ((parts . [((paste . "TEXT")) ((key . "enter"))])))))))))
+      (cm/agent-link--type link "TEXT")
+      ;; Only the paste is sent until its callback reports success.
+      (should (= 1 (length calls)))
+      (pcase-let ((`(,conn ,sid ,method ,payload ,cb) (car calls)))
+        (should (eq conn 'conn))
+        (should (equal sid "S"))
+        (should (equal method "block.event"))
+        (should (equal payload
+                       (cm/agent-link-ui-test--event
+                        "S" "B" '((type . "paste") (payload . ((text . "TEXT")))))))
+        (funcall cb nil nil))
+      (should (= 2 (length calls)))
+      (pcase-let ((`(,conn ,sid ,method ,payload ,_cb) (car calls)))
+        (should (eq conn 'conn))
+        (should (equal sid "S"))
+        (should (equal method "block.event"))
+        (should (equal payload
+                       (cm/agent-link-ui-test--event
+                        "S" "B"
+                        '((type . "key")
+                          (payload . ((key . "enter") (mods . "") (consumed_mods . "")
+                                      (text . "") (unshifted_codepoint . 0)
+                                      (composing . :false) (action . "press")))))))))))
 
 (ert-deftest cm/agent-link-ui-refresh-uses-session-adapter ()
   (cm/agent-link-ui-test--with
@@ -176,16 +194,31 @@
                (lambda (&rest _) (ert-fail "requested"))))
       (should-error (cm/agent-link--type link "x") :type 'user-error))))
 
-(ert-deftest cm/agent-link-ui-type-error-callback ()
-  (let ((link (cm/agent-link--make :name "n")) cb shown)
+(ert-deftest cm/agent-link-ui-type-paste-error ()
+  (let ((link (cm/agent-link--make :name "n")) calls shown)
     (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
               ((symbol-function 'cm/agent-link--session-request)
-               (lambda (_c _s _m _p callback) (setq cb callback)))
+               (lambda (&rest args) (push args calls)))
               ((symbol-function 'message)
                (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
       (cm/agent-link--type link "x")
-      (funcall cb nil '((message . "boom"))))
-    (should (string-match-p "boom" shown))))
+      (funcall (nth 4 (car calls)) nil '((message . "boom"))))
+    (should (= 1 (length calls)))
+    (should (equal shown "Agent n: typing failed: boom"))))
+
+(ert-deftest cm/agent-link-ui-type-enter-error ()
+  (let ((link (cm/agent-link--make :name "n")) calls shown)
+    (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+              ((symbol-function 'cm/agent-link--session-request)
+               (lambda (&rest args) (push args calls)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
+      (cm/agent-link--type link "x")
+      (funcall (nth 4 (car calls)) nil nil)
+      (should-not shown)
+      (funcall (nth 4 (car calls)) nil '((message . "bang"))))
+    (should (= 2 (length calls)))
+    (should (equal shown "Agent n: typing failed: bang"))))
 
 (ert-deftest cm/agent-link-ui-push-unavailable-before-prompt ()
   (cm/agent-link-ui-test--with

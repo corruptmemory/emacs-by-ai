@@ -344,7 +344,8 @@ Return the bytes staged under that ID so far."
 
 (defun cm/agent-link--unstage (args)
   "Return ARGS with a `staged' ID replaced by the `text' staged under it.
-ARGS without `staged' are returned as they are."
+The text is the pieces joined in index order and decoded as UTF-8,
+line ends untouched.  ARGS without `staged' are returned as they are."
   (if-let* ((id (alist-get 'staged args)))
       (let* ((pieces (or (and (stringp id)
                               (cdr (gethash id (cm/agent-link--sweep
@@ -357,7 +358,7 @@ ARGS without `staged' are returned as they are."
             (cm/agent-link-error "bad_args" "Staged text %s lacks piece %d"
                                  id i)))
         (cons (cons 'text (decode-coding-string
-                           (apply #'concat (mapcar #'cdr sorted)) 'utf-8))
+                           (apply #'concat (mapcar #'cdr sorted)) 'utf-8-unix))
               (seq-remove (lambda (arg) (memq (car-safe arg) '(staged text)))
                           args)))
     args))
@@ -371,7 +372,7 @@ ARGS without `staged' are returned as they are."
                  cm/agent-link--links)))
 
 (defun cm/agent-link--json (result)
-  "Return RESULT encoded as JSON, in UTF-8 bytes.
+  "Return RESULT encoded as JSON, in UTF-8 bytes, line ends untouched.
 Signal `bad_result' when `json-serialize' cannot encode it."
   (let ((json (condition-case err
                   (json-serialize result)
@@ -379,7 +380,7 @@ Signal `bad_result' when `json-serialize' cannot encode it."
                         "bad_result" "The result is no JSON value: %s"
                         (error-message-string err))))))
     (if (multibyte-string-p json)
-        (encode-coding-string json 'utf-8 t)
+        (encode-coding-string json 'utf-8-unix t)
       json)))
 
 (defun cm/agent-link--dispatch (name args call)
@@ -390,41 +391,49 @@ when given, is that link's block; replace a `staged' argument by the
 `text' staged under it; then call the action's function with the link
 and ARGS.  Return its result, or, when its JSON takes more than
 `cm/agent-link--page-threshold' bytes, a `paged' result the `page'
-action fetches.  A successful call marks the link `ok' (see
-`cm/agent-link--mark-ok').  Every failure is an error result: the codes
-`no_link', `link_closed', `wrong_block', `unsupported', `bad_result',
-`failed' for a plain error, or those of `cm/agent-link-error'."
-  (condition-case err
-      (let* ((token (alist-get 'token args))
-             (link (cm/agent-link--find token))
-             (block-id (alist-get 'block_id call))
-             (action (seq-find (lambda (action)
-                                 (equal (plist-get action :name) name))
-                               cm/agent-link--actions)))
-        (cond
-         ((and (not link) (stringp token)
-               (gethash token cm/agent-link--closed-tokens))
-          (cm/agent-link-error "link_closed" "The link was closed"))
-         ((not link)
-          (cm/agent-link-error "no_link" "No link has this token"))
-         ((and block-id (not (equal block-id (cm/agent-link-block-id link))))
-          (cm/agent-link-error "wrong_block" "The link belongs to block %s"
-                               (cm/agent-link-block-id link)))
-         ((not action)
-          (cm/agent-link-error "unsupported" "No action %s" name)))
-        (let* ((result (funcall (plist-get action :function)
-                                link (cm/agent-link--unstage args)))
-               (json (cm/agent-link--json result)))
-          (prog1 (if (and (> (length json) cm/agent-link--page-threshold)
-                          (not (equal name "emacs.page")))
-                     (cm/agent-link--page-out json)
-                   result)
-            (when (memq link cm/agent-link--links)
-              (cm/agent-link--mark-ok link)))))
-    (cm/agent-link-error
-     (cm/agent-link--error-result (nth 1 err) (nth 2 err)))
-    (error
-     (cm/agent-link--error-result "failed" (error-message-string err)))))
+action fetches.  Every failure is an error result: the codes `no_link',
+`link_closed', `wrong_block', `unsupported', `bad_result', `failed' for
+a plain error, or those of `cm/agent-link-error'.
+
+A call that passes the token and block checks marks its link `ok' (see
+`cm/agent-link--mark-ok') whatever the result, as the call itself shows
+the link works."
+  (let ((confirmed nil))
+    (prog1
+        (condition-case err
+            (let* ((token (alist-get 'token args))
+                   (link (cm/agent-link--find token))
+                   (block-id (alist-get 'block_id call))
+                   (action (seq-find (lambda (action)
+                                       (equal (plist-get action :name) name))
+                                     cm/agent-link--actions)))
+              (cond
+               ((and (not link) (stringp token)
+                     (gethash token cm/agent-link--closed-tokens))
+                (cm/agent-link-error "link_closed" "The link was closed"))
+               ((not link)
+                (cm/agent-link-error "no_link" "No link has this token"))
+               ((and block-id
+                     (not (equal block-id (cm/agent-link-block-id link))))
+                (cm/agent-link-error "wrong_block" "The link belongs to block %s"
+                                     (cm/agent-link-block-id link))))
+              (setq confirmed link)
+              (unless action
+                (cm/agent-link-error "unsupported" "No action %s" name))
+              (let* ((result (funcall (plist-get action :function)
+                                      link (cm/agent-link--unstage args)))
+                     (json (cm/agent-link--json result)))
+                (if (and (> (length json) cm/agent-link--page-threshold)
+                         (not (equal name "emacs.page")))
+                    (cm/agent-link--page-out json)
+                  result)))
+          (cm/agent-link-error
+           (cm/agent-link--error-result (nth 1 err) (nth 2 err)))
+          (error
+           (cm/agent-link--error-result "failed" (error-message-string err))))
+      ;; A link the action closed stays closed.
+      (when (memq confirmed cm/agent-link--links)
+        (cm/agent-link--mark-ok confirmed)))))
 
 ;; --- Link actions ------------------------------------------------------------
 

@@ -212,11 +212,11 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
 
 (ert-deftest cm/agent-link-stage-roundtrip ()
   (cm/agent-link-test--with
-    (let* ((text "héllo wörld 😀 ünïcode ✓ done")
-           (bytes (encode-coding-string text 'utf-8))
-           ;; Byte 2 splits é, byte 16 splits 😀.
-           (pieces (list (substring bytes 0 2) (substring bytes 2 16)
-                         (substring bytes 16)))
+    (let* ((text "héllo\r\nwörld 😀\rünïcode ✓ done\r\n")
+           (bytes (encode-coding-string text 'utf-8-unix))
+           ;; Byte 2 splits é, byte 17 splits 😀.
+           (pieces (list (substring bytes 0 2) (substring bytes 2 17)
+                         (substring bytes 17)))
            (token (cm/agent-link-test--token
                    (cm/agent-link--add 'conn "s1" "b1" "x")))
            (received nil))
@@ -294,6 +294,30 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
       (should (= runs 1))
       (cm/agent-link-test--call "test.echo" (list (cm/agent-link-test--token idle)))
       (should (eq (cm/agent-link-state idle) 'idle)))))
+
+(ert-deftest cm/agent-link-error-call-marks-ok ()
+  (cm/agent-link-test--with
+    (cm/agent-link-define-action
+     "test.app-error" "App error" "Signal an application error." nil nil
+     (lambda (_link _args) (cm/agent-link-error "stale_buffer" "Stale")))
+    (let ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
+          (other (cm/agent-link--add 'conn "s1" "b2" "y")))
+      (setf (cm/agent-link-state link) 'retrying
+            (cm/agent-link-failures link) 2
+            (cm/agent-link-state other) 'retrying)
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call
+                       "test.app-error" (list (cm/agent-link-test--token link))))
+                     "stale_buffer"))
+      (should (eq (cm/agent-link-state link) 'ok))
+      (should (zerop (cm/agent-link-failures link)))
+      ;; A call failing the block check proves nothing about the link.
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call
+                       "test.app-error" (list (cm/agent-link-test--token other))
+                       "b9"))
+                     "wrong_block"))
+      (should (eq (cm/agent-link-state other) 'retrying)))))
 
 (ert-deftest cm/agent-link-install-replaces-emacs-actions ()
   (cm/agent-link-test--with

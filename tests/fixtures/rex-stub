@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Stand-in for the rex CLI: records argv and replays canned replies.
+#
+# $STUB_DIR/calls            one line per call, arguments joined by \x1f
+# $STUB_DIR/NAME.out         reply for the action after `do` (or the first
+#                            argument, e.g. `actions`); NAME.N.out wins for
+#                            the Nth call of that action
+# $STUB_DIR/NAME.exit        exit status (default 0)
+# $STUB_DIR/NAME.N.args      copy of the --args file of the Nth call
+set -u
+sep=$'\x1f'
+line=""
+for a in "$@"; do line+="$a$sep"; done
+printf '%s\n' "${line%"$sep"}" >> "$STUB_DIR/calls"
+
+name=""
+argsfile=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[i]}" in
+        do) name="${args[i+1]}" ;;
+        --args) argsfile="${args[i+1]#@}" ;;
+    esac
+done
+if [[ -z $name ]]; then
+    for a in "$@"; do
+        [[ $a == actions ]] && name=actions
+    done
+fi
+
+echo x >> "$STUB_DIR/$name.count"
+n=$(wc -l < "$STUB_DIR/$name.count")
+[[ -n $argsfile ]] && cp "$argsfile" "$STUB_DIR/$name.$n.args"
+
+out="$STUB_DIR/$name.$n.out"
+[[ -f $out ]] || out="$STUB_DIR/$name.out"
+[[ -f $out ]] && cat "$out"
+if [[ -f $STUB_DIR/$name.stderr ]]; then cat "$STUB_DIR/$name.stderr" >&2; fi
+code=0
+[[ -f $STUB_DIR/$name.exit ]] && code=$(cat "$STUB_DIR/$name.exit")
+exit "$code"

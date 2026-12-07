@@ -2,7 +2,8 @@
 # Run every ERT suite under tests/ in batch.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-exec emacs -batch -Q \
+rc=0
+emacs -batch -Q \
   --eval "(progn
             (add-to-list 'load-path \"$REPO\")
             (let ((b \"$REPO/straight/build\"))
@@ -12,4 +13,6 @@ exec emacs -batch -Q \
   -l ert \
   --eval "(dolist (f (directory-files \"$REPO/tests\" t \"-tests\\\\.el\\\\'\"))
             (load f nil t))" \
-  -f ert-run-tests-batch-and-exit
+  -f ert-run-tests-batch-and-exit || rc=$?
+bash "$REPO/tests/emacs-link-test.sh" || rc=$?
+exit "$rc"

@@ -1,0 +1,421 @@
+#!/usr/bin/env bash
+# emacs-link — the agent side of an Emacs link: ask a linked Emacs about
+# what Jim is doing, through the Rex server this agent runs under.
+# Run `emacs-link help` for usage.
+
+set -euo pipefail
+
+SCRIPT_PATH="$(realpath "$0")"
+INSTALL_DIR="$HOME/.local/bin"
+INSTALL_NAME="emacs-link"
+
+REX=rex
+BLOCK="${REX_BLOCK:-}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/emacs-link"
+FILES_DIR="/tmp/emacs-link-$UID"
+
+STAGE_THRESHOLD=262144
+STAGE_SLICE=98304
+PRUNE_SECONDS=300
+
+TMPD="$(mktemp -d)"
+trap 'rm -rf "$TMPD"' EXIT
+COUNTER=0
+
+die() { echo "emacs-link: $*" >&2; exit 2; }
+
+usage() {
+    cat <<'HELP'
+emacs-link — ask the Emacs linked to this agent's terminal.
+
+Usage:
+  emacs-link [GLOBAL FLAGS] accept --emacs LABEL --token TOKEN
+  emacs-link [GLOBAL FLAGS] call [--emacs LABEL] ACTION [K=V ...] [--args @FILE|JSON]
+  emacs-link [GLOBAL FLAGS] list
+  emacs-link [GLOBAL FLAGS] close [--emacs LABEL]
+  emacs-link [GLOBAL FLAGS] help [--emacs LABEL]
+  emacs-link --install
+
+Global flags (before the subcommand):
+  --rex PATH        the rex CLI (default: rex)
+  --block ID        this terminal's Rex block (default: $REX_BLOCK)
+  --state-dir DIR   where link records live
+                    (default: ${XDG_STATE_HOME:-$HOME/.local/state}/emacs-link)
+  --files-dir DIR   where delivered files are written
+                    (default: /tmp/emacs-link-$UID)
+
+Subcommands:
+  accept   Complete a link from the line Emacs pasted into this terminal.
+  call     Call emacs.ACTION and print its JSON result. K=V sets a string
+           argument (a whole number, true or false becomes that JSON value;
+           K:=JSON sets raw JSON). --args takes a JSON object or @FILE;
+           K=V pairs override it. The token is added for you.
+           A "files" result is written to disk and replaced by the paths.
+           Large results and large edit texts are paged for you.
+  list     Ping every link of this block; closed or long-unreachable
+           links are dropped.
+  close    Close the link from this side and drop the record.
+  help     This text, then the actions the linked Emacs offers.
+
+--emacs may be left out when the block has exactly one link.
+
+Exit status: 0 success; 1 the action returned an error (code and message on
+stderr); 2 usage, no block, no record, or a Rex failure.
+HELP
+}
+
+do_install() {
+    mkdir -p "$INSTALL_DIR"
+    local link="$INSTALL_DIR/$INSTALL_NAME"
+    if [[ -L "$link" ]]; then
+        if [[ "$(realpath "$link")" == "$SCRIPT_PATH" ]]; then
+            echo "Already installed: $link -> $SCRIPT_PATH"
+            exit 0
+        fi
+        rm "$link"
+    elif [[ -e "$link" ]]; then
+        die "$link exists and is not a symlink; remove it manually"
+    fi
+    ln -s "$SCRIPT_PATH" "$link"
+    echo "Installed: $link -> $SCRIPT_PATH"
+    exit 0
+}
+
+# --- records ---
+
+need_block() { [[ -n $BLOCK ]] || die "no Rex block: pass --block ID or run inside a Rex terminal (\$REX_BLOCK is unset)"; }
+
+record_dir() { echo "$STATE_DIR/${BLOCK//:/_}"; }
+record_path() { echo "$(record_dir)/$1.json"; }
+
+# write_record LABEL TOKEN
+write_record() {
+    local dir; dir="$(record_dir)"
+    mkdir -p "$STATE_DIR" "$dir"
+    chmod 700 "$STATE_DIR" "$dir"
+    local path tmp; path="$(record_path "$1")"; tmp="$(mktemp "$dir/.rec.XXXXXX")"
+    jq -n --arg e "$1" --arg t "$2" --arg b "$BLOCK" --argjson n "$(date +%s)" \
+        '{emacs:$e,token:$t,block:$b,accepted_at:$n,unreachable_since:null}' > "$tmp"
+    chmod 600 "$tmp"
+    mv "$tmp" "$path"
+}
+
+# set_unreachable LABEL SINCE: store SINCE ("null" or epoch seconds).
+set_unreachable() {
+    local path tmp; path="$(record_path "$1")"; tmp="$(mktemp "$(record_dir)/.rec.XXXXXX")"
+    jq --argjson s "$2" '.unreachable_since=$s' "$path" > "$tmp"
+    chmod 600 "$tmp"; mv "$tmp" "$path"
+}
+
+rec_field() { jq -r --arg f "$2" '.[$f] // empty' "$(record_path "$1")"; }
+
+record_labels() {
+    local dir f; dir="$(record_dir)"
+    [[ -d $dir ]] || return 0
+    for f in "$dir"/*.json; do
+        [[ -e $f ]] || continue
+        f="${f##*/}"; echo "${f%.json}"
+    done
+}
+
+# pick_label EXPLICIT: sets LABEL, or dies when the choice is not unique.
+pick_label() {
+    need_block
+    if [[ -n $1 ]]; then
+        [[ -f $(record_path "$1") ]] || die "no record for Emacs $1 in block $BLOCK; run the accept line Emacs pasted"
+        LABEL="$1"; return
+    fi
+    local labels; mapfile -t labels < <(record_labels)
+    case ${#labels[@]} in
+        0) die "no Emacs is linked to block $BLOCK; ask Jim to link this agent from Emacs, then run the accept line" ;;
+        1) LABEL="${labels[0]}" ;;
+        *) die "block $BLOCK has several links (${labels[*]}); choose one with --emacs LABEL" ;;
+    esac
+}
+
+# --- calling ---
+
+# newtmp: sets NEWTMP to a fresh path in the temp dir.
+newtmp() { COUNTER=$((COUNTER + 1)); NEWTMP="$TMPD/t$COUNTER"; }
+
+# do_call LABEL ACTION ARGSFILE
+# Calls emacs.ACTION and leaves its result in the file $RESULT. Returns 0,
+# 1 for an error result (ERR_CODE, ERR_MSG set), or 2 for a Rex failure;
+# the message for 2 has already been printed.
+do_call() {
+    local label="$1" action="$2" argsfile="$3" out errf rc=0 now since
+    newtmp; out="$NEWTMP"; newtmp; errf="$NEWTMP"
+    "$REX" -C "$label" -b "$BLOCK" do "emacs.$action" --args "@$argsfile" --json > "$out" 2> "$errf" || rc=$?
+    if [[ $rc -eq 3 ]]; then
+        echo "emacs-link: Emacs $label is unreachable ($(head -c 300 "$errf" | tr '\n' ' '))" >&2
+        if [[ -f $(record_path "$label") ]]; then
+            now=$(date +%s); since=$(jq -r '.unreachable_since // empty' "$(record_path "$label")")
+            if [[ -z $since ]]; then
+                set_unreachable "$label" "$now"
+            elif (( now - since >= PRUNE_SECONDS )); then
+                rm -f "$(record_path "$label")"
+                echo "emacs-link: unreachable for over $PRUNE_SECONDS s; dropped the record for $label" >&2
+            fi
+        fi
+        return 2
+    elif [[ $rc -ne 0 ]]; then
+        echo "emacs-link: rex failed (exit $rc) calling emacs.$action on $label: $(head -c 600 "$errf" | tr '\n' ' ')" >&2
+        return 2
+    fi
+    newtmp; RESULT="$NEWTMP"
+    if ! jq 'if type=="object" and has("performed_by") then .result else . end' "$out" > "$RESULT" 2>/dev/null; then
+        echo "emacs-link: rex returned unparseable output for emacs.$action on $label: $(head -c 300 "$out" | tr '\n' ' ')" >&2
+        return 2
+    fi
+    if jq -e 'type=="object" and (.error|type=="object")' "$RESULT" >/dev/null; then
+        ERR_CODE=$(jq -r '.error.code // "unknown"' "$RESULT")
+        ERR_MSG=$(jq -r '.error.message // ""' "$RESULT")
+        if [[ -f $(record_path "$label") ]]; then
+            case $ERR_CODE in
+                no_link|link_closed)
+                    rm -f "$(record_path "$label")"
+                    echo "emacs-link: Emacs $label no longer has this link ($ERR_CODE); dropped the record" >&2 ;;
+            esac
+        fi
+        return 1
+    fi
+    if [[ -f $(record_path "$label") ]] && [[ -n $(jq -r '.unreachable_since // empty' "$(record_path "$label")") ]]; then
+        set_unreachable "$label" null
+    fi
+    return 0
+}
+
+# do_call_full LABEL ACTION ARGSFILE: do_call plus page reassembly.
+do_call_full() {
+    local label="$1" action="$2" rc=0
+    do_call "$@" || rc=$?
+    [[ $rc -eq 0 ]] || return $rc
+    jq -e 'type=="object" and (.paged|type=="object")' "$RESULT" >/dev/null || return 0
+    local id pages i joined pargs
+    id=$(jq -r '.paged.id' "$RESULT"); pages=$(jq -r '.paged.pages' "$RESULT")
+    newtmp; joined="$NEWTMP"; : > "$joined"
+    for ((i = 0; i < pages; i++)); do
+        newtmp; pargs="$NEWTMP"
+        jq -n --arg id "$id" --argjson i "$i" --arg t "$(rec_field "$label" token)" '{token:$t,id:$id,index:$i}' > "$pargs"
+        rc=0; do_call "$label" page "$pargs" || rc=$?
+        if [[ $rc -ne 0 ]]; then
+            [[ $rc -eq 1 ]] && echo "emacs-link: fetching page $i of $pages of the $action result failed: $ERR_CODE: $ERR_MSG" >&2
+            return 2
+        fi
+        jq -r '.data // empty' "$RESULT" | base64 -d >> "$joined"
+    done
+    newtmp
+    if ! jq . "$joined" > "$NEWTMP" 2>/dev/null; then
+        echo "emacs-link: the reassembled $action result is not valid JSON" >&2
+        return 2
+    fi
+    RESULT="$NEWTMP"
+}
+
+# report_rc RC: turn do_call's status into the CLI's exit status.
+report_rc() {
+    if [[ $1 -eq 1 ]]; then
+        echo "emacs-link: $ERR_CODE: $ERR_MSG" >&2
+        exit 1
+    fi
+    exit "$1"
+}
+
+# deliver_files LABEL ACTION: write a result's "files" to disk and print.
+deliver_files() {
+    local label="$1" action="$2" key name dest ms
+    if jq -e 'type=="object" and (.files|type=="object")' "$RESULT" >/dev/null; then
+        mkdir -p "$FILES_DIR" "$FILES_DIR/$label"
+        chmod 700 "$FILES_DIR" "$FILES_DIR/$label"
+        ms=$(date +%s%3N)
+        local map="$TMPD/map.json"; echo '{}' > "$map"
+        while IFS= read -r key; do
+            name="${key//\//_}"
+            dest="$FILES_DIR/$label/$action-$ms-$name"
+            ( umask 077; jq -j --arg k "$key" '.files[$k]' "$RESULT" > "$dest" )
+            jq --arg k "$key" --arg d "$dest" '.[$k]=$d' "$map" > "$map.n" && mv "$map.n" "$map"
+        done < <(jq -r '.files|keys[]' "$RESULT")
+        jq --slurpfile m "$map" '.files=$m[0]' "$RESULT"
+    else
+        jq . "$RESULT"
+    fi
+}
+
+# --- subcommands ---
+
+cmd_accept() {
+    local emacs="" token=""
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --emacs) emacs="${2:?--emacs needs a label}"; shift 2 ;;
+            --token) token="${2:?--token needs a token}"; shift 2 ;;
+            *) die "accept: unexpected argument $1" ;;
+        esac
+    done
+    [[ -n $emacs && -n $token ]] || die "usage: emacs-link accept --emacs LABEL --token TOKEN"
+    need_block
+    local a rc=0; newtmp; a="$NEWTMP"
+    jq -n --arg t "$token" '{token:$t}' > "$a"
+    do_call "$emacs" link.accept "$a" || rc=$?
+    [[ $rc -eq 0 ]] || report_rc "$rc"
+    write_record "$emacs" "$token"
+    jq . "$RESULT"
+}
+
+cmd_call() {
+    local emacs="" action="" argsspec="" pairs=()
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --emacs) emacs="${2:?--emacs needs a label}"; shift 2 ;;
+            --args) argsspec="${2:?--args needs @FILE or JSON}"; shift 2 ;;
+            *) if [[ -z $action ]]; then action="${1#emacs.}"; else pairs+=("$1"); fi; shift ;;
+        esac
+    done
+    [[ -n $action ]] || die "usage: emacs-link call [--emacs LABEL] ACTION [K=V ...] [--args @FILE|JSON]"
+    pick_label "$emacs"
+    local token base args kv k v
+    token=$(rec_field "$LABEL" token)
+    newtmp; base="$NEWTMP"
+    if [[ -z $argsspec ]]; then echo '{}' > "$base"
+    elif [[ $argsspec == @* ]]; then
+        [[ -r ${argsspec#@} ]] || die "cannot read the argument file ${argsspec#@}"
+        cp "${argsspec#@}" "$base"
+    else printf '%s' "$argsspec" > "$base"; fi
+    jq -e 'type=="object"' "$base" >/dev/null 2>&1 || die "--args must be a JSON object"
+    for kv in "${pairs[@]+"${pairs[@]}"}"; do
+        [[ $kv == *=* ]] || die "argument '$kv' is not K=V"
+        k="${kv%%=*}"; v="${kv#*=}"
+        newtmp; local vf="$NEWTMP"
+        if [[ $k == *: ]]; then
+            k="${k%:}"
+            printf '%s' "$v" | jq -e . > "$vf" 2>/dev/null || die "$k:= needs valid JSON, got: $v"
+        elif [[ $v =~ ^-?[0-9]+$ || $v == true || $v == false ]]; then
+            printf '%s' "$v" > "$vf"
+        else
+            jq -n --arg v "$v" '$v' > "$vf"
+        fi
+        newtmp; local nb="$NEWTMP"
+        jq --arg k "$k" --slurpfile v "$vf" '.[$k]=$v[0]' "$base" > "$nb"; base="$nb"
+    done
+    newtmp; args="$NEWTMP"
+    jq --arg t "$token" '. + {token:$t}' "$base" > "$args"
+
+    # Stage a large text first.
+    if [[ $(stat -c %s "$args") -gt $STAGE_THRESHOLD ]] && jq -e 'has("text") and (.text|type=="string")' "$args" >/dev/null; then
+        local textf id i=0 s sargs rc=0 prefix
+        newtmp; textf="$NEWTMP"; jq -j '.text' "$args" > "$textf"
+        id="$(date +%s%N)-$$"
+        newtmp; prefix="$NEWTMP."
+        split -b "$STAGE_SLICE" -d -a 6 "$textf" "$prefix"
+        for s in "$prefix"*; do
+            newtmp; local dataf="$NEWTMP"; base64 -w0 < "$s" > "$dataf"
+            newtmp; sargs="$NEWTMP"
+            jq -n --arg t "$token" --arg id "$id" --argjson i "$i" --rawfile d "$dataf" \
+                '{token:$t,id:$id,index:$i,data:$d}' > "$sargs"
+            rc=0; do_call "$LABEL" stage "$sargs" || rc=$?
+            [[ $rc -eq 0 ]] || report_rc "$rc"
+            i=$((i + 1))
+        done
+        newtmp; local nargs="$NEWTMP"
+        jq --arg id "$id" 'del(.text) | .staged=$id' "$args" > "$nargs"; args="$nargs"
+    fi
+
+    local rc=0
+    do_call_full "$LABEL" "$action" "$args" || rc=$?
+    [[ $rc -eq 0 ]] || report_rc "$rc"
+    deliver_files "$LABEL" "$action"
+}
+
+cmd_list() {
+    need_block
+    local labels label a rc status any=0
+    mapfile -t labels < <(record_labels)
+    if [[ ${#labels[@]} -eq 0 ]]; then
+        echo "no Emacs is linked to block $BLOCK"
+        return 0
+    fi
+    for label in "${labels[@]}"; do
+        newtmp; a="$NEWTMP"
+        jq -n --arg t "$(rec_field "$label" token)" '{token:$t}' > "$a"
+        rc=0; do_call "$label" link.ping "$a" 2>"$TMPD/list.err" || rc=$?
+        case $rc in
+            0) status="ok ($(jq -r '.state // ""' "$RESULT"))" ;;
+            1) status="closed ($ERR_CODE)" ;;
+            *) status="unreachable"; [[ -f $(record_path "$label") ]] || status="unreachable (record dropped)" ;;
+        esac
+        echo "$label  $status"
+    done
+}
+
+cmd_close() {
+    local emacs=""
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --emacs) emacs="${2:?--emacs needs a label}"; shift 2 ;;
+            *) die "close: unexpected argument $1" ;;
+        esac
+    done
+    pick_label "$emacs"
+    local a rc=0; newtmp; a="$NEWTMP"
+    jq -n --arg t "$(rec_field "$LABEL" token)" '{token:$t}' > "$a"
+    do_call "$LABEL" link.close "$a" || rc=$?
+    if [[ $rc -eq 2 ]]; then exit 2; fi
+    # An error such as link_closed means the link is gone from Emacs's side too.
+    rm -f "$(record_path "$LABEL")"
+    if [[ $rc -eq 1 ]]; then
+        echo "emacs-link: Emacs reported $ERR_CODE: $ERR_MSG; record dropped" >&2
+        exit 1
+    fi
+    jq . "$RESULT"
+}
+
+cmd_help() {
+    local emacs=""
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --emacs) emacs="${2:?--emacs needs a label}"; shift 2 ;;
+            *) die "help: unexpected argument $1" ;;
+        esac
+    done
+    usage
+    [[ -n $BLOCK ]] || { echo; echo "(no Rex block, so no live action list)"; return 0; }
+    local labels; mapfile -t labels < <(record_labels)
+    if [[ -z $emacs ]]; then
+        [[ ${#labels[@]} -eq 1 ]] && emacs="${labels[0]}"
+    fi
+    [[ -n $emacs ]] || { echo; echo "(no single link in this block, so no live action list; use --emacs LABEL)"; return 0; }
+    local out="$TMPD/actions.out" rc=0
+    "$REX" -C "$emacs" actions --json > "$out" 2> "$TMPD/actions.err" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        echo "emacs-link: rex actions failed (exit $rc): $(head -c 300 "$TMPD/actions.err" | tr '\n' ' ')" >&2
+        exit 2
+    fi
+    echo
+    echo "Actions offered by $emacs:"
+    jq -r '(if type=="array" then . else (.actions // []) end)[]
+           | "  " + (.name // "?") + "  " + ((.description // "") | gsub("\n"; " "))' "$out"
+}
+
+# --- main ---
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --rex) REX="${2:?--rex needs a path}"; shift 2 ;;
+        --block) BLOCK="${2:?--block needs an ID}"; shift 2 ;;
+        --state-dir) STATE_DIR="${2:?--state-dir needs a directory}"; shift 2 ;;
+        --files-dir) FILES_DIR="${2:?--files-dir needs a directory}"; shift 2 ;;
+        --install) do_install ;;
+        -h|--help) usage; exit 0 ;;
+        *) break ;;
+    esac
+done
+[[ $# -gt 0 ]] || { usage >&2; exit 2; }
+sub="$1"; shift
+case $sub in
+    accept) cmd_accept "$@" ;;
+    call) cmd_call "$@" ;;
+    list) cmd_list "$@" ;;
+    close) cmd_close "$@" ;;
+    help) cmd_help "$@" ;;
+    *) echo "emacs-link: unknown subcommand '$sub'" >&2; usage >&2; exit 2 ;;
+esac

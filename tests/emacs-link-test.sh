@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# Tests for scripts/emacs-link against tests/fixtures/rex-stub.
+set -u
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+LINK="$REPO/scripts/emacs-link"
+STUB="$REPO/tests/fixtures/rex-stub"
+FAILS=0
+PASSES=0
+
+check() { # NAME CONDITION-EXIT-STATUS
+    if [[ $2 -eq 0 ]]; then PASSES=$((PASSES + 1)); else FAILS=$((FAILS + 1)); echo "FAIL: $1"; fi
+}
+has() { grep -qF -- "$2" "$1"; }
+
+setup() {
+    T=$(mktemp -d)
+    export STUB_DIR="$T/stub" ; mkdir -p "$STUB_DIR"
+    : > "$STUB_DIR/calls"
+    STATE="$T/state"; FILES="$T/files"
+    BLOCK="block:x"; RDIR="$STATE/block_x"
+}
+run() { # args after the global flags; sets OUT ERR RC
+    RC=0
+    "$LINK" --rex "$STUB" --block "$BLOCK" --state-dir "$STATE" --files-dir "$FILES" "$@" \
+        > "$T/out" 2> "$T/err" || RC=$?
+    OUT=$(cat "$T/out"); ERR=$(cat "$T/err")
+}
+record() { # LABEL [UNREACHABLE-SINCE]
+    mkdir -p "$RDIR"
+    jq -n --arg e "$1" --arg s "${2:-}" \
+        '{emacs:$e,token:"tok-"+$e,block:"block:x",accepted_at:1,unreachable_since:(if $s=="" then null else ($s|tonumber) end)}' \
+        > "$RDIR/$1.json"
+}
+done_() { rm -rf "$T"; }
+
+# accept
+setup
+echo '{"emacs":"emacs-1@h","host":"h"}' > "$STUB_DIR/emacs.link.accept.out"
+run accept --emacs emacs-1@h --token secret
+check "accept exits 0" $((RC))
+check "accept saved token" $(jq -e '.token=="secret" and .emacs=="emacs-1@h" and .block=="block:x"' "$RDIR/emacs-1@h.json" >/dev/null; echo $?)
+check "accept record mode 600" $([[ $(stat -c %a "$RDIR/emacs-1@h.json") == 600 ]]; echo $?)
+check "accept dir mode 700" $([[ $(stat -c %a "$RDIR") == 700 ]]; echo $?)
+sep=$'\x1f'
+check "accept rex argv" $(has "$STUB_DIR/calls" "-C${sep}emacs-1@h${sep}-b${sep}block:x${sep}do${sep}emacs.link.accept"; echo $?)
+check "accept args token" $(jq -e '.token=="secret"' "$STUB_DIR/emacs.link.accept.1.args" >/dev/null; echo $?)
+done_
+
+# call context, one record
+setup; record emacs-1@h
+echo '{"file":"/a/b","line":3}' > "$STUB_DIR/emacs.context.out"
+run call context
+check "call context exit" $((RC))
+check "call context prints result" $(jq -e '.line==3' <<<"$OUT" >/dev/null; echo $?)
+check "call context sends record token" $(jq -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.context.1.args" >/dev/null; echo $?)
+done_
+
+# k=v and --args
+setup; record emacs-1@h
+echo '{}' > "$STUB_DIR/emacs.text.out"
+run call text scope=line lines=5 --args '{"buffer":"foo"}'
+check "k=v and args merged" $(jq -e '.scope=="line" and .lines==5 and .buffer=="foo"' "$STUB_DIR/emacs.text.1.args" >/dev/null; echo $?)
+done_
+
+# two records
+setup; record emacs-1@h; record emacs-2@h
+run call context
+check "two records exit 2" $((RC == 2 ? 0 : 1))
+check "two records name both" $([[ $ERR == *emacs-1@h* && $ERR == *emacs-2@h* ]]; echo $?)
+run call --emacs emacs-2@h context
+check "--emacs picks one" $((RC))
+done_
+
+# no record, no block
+setup
+run call context
+check "no record exit 2" $((RC == 2 ? 0 : 1))
+RC=0; "$LINK" --rex "$STUB" --state-dir "$STATE" call context >/dev/null 2>"$T/err" || RC=$?
+check "no block exit 2" $(env -u REX_BLOCK bash -c "'$LINK' --rex '$STUB' --state-dir '$STATE' call context >/dev/null 2>&1; [[ \$? -eq 2 ]]"; echo $?)
+done_
+
+# files
+setup; record emacs-1@h
+echo '{"buffer":"b","files":{"content":"hello\nworld\n"}}' > "$STUB_DIR/emacs.content.out"
+run call content
+path=$(jq -r '.files.content' <<<"$OUT")
+check "files path printed" $([[ $path == $FILES/emacs-1@h/content-*-content ]]; echo $?)
+check "files content" $([[ -f $path && $(cat "$path") == $'hello\nworld' ]]; echo $?)
+check "files dir mode 700" $([[ $(stat -c %a "$FILES") == 700 && $(stat -c %a "$FILES/emacs-1@h") == 700 ]]; echo $?)
+done_
+
+# paged
+setup; record emacs-1@h
+full='{"big":"abcdefghijklmnopqrstuvwxyz"}'
+printf '%s' "$full" | split -b 12 -d - "$T/p."
+n=0; for f in "$T"/p.*; do
+    jq -n --arg d "$(base64 -w0 < "$f")" --argjson i $n '{data:$d,index:$i,pages:3}' > "$STUB_DIR/emacs.page.$((n+1)).out"; n=$((n+1))
+done
+echo '{"paged":{"id":"pg1","pages":3,"bytes":34}}' > "$STUB_DIR/emacs.eval.out"
+run call eval expr=x
+check "paged exit" $((RC))
+check "paged reassembled" $([[ $(jq -c . <<<"$OUT") == "$full" ]]; echo $?)
+check "paged three page calls" $([[ $(wc -l < "$STUB_DIR/emacs.page.count") -eq 3 ]]; echo $?)
+check "paged args" $(jq -e '.id=="pg1" and .index==2' "$STUB_DIR/emacs.page.3.args" >/dev/null; echo $?)
+done_
+
+# staging
+setup; record emacs-1@h
+head -c 300000 /dev/zero | tr '\0' 'a' > "$T/text"
+jq -n --rawfile t "$T/text" '{buffer:"b",tick:7,text:$t}' > "$T/big.json"
+echo '{"staged":98304}' > "$STUB_DIR/emacs.stage.out"
+echo '{"status":"applied"}' > "$STUB_DIR/emacs.edit.out"
+run call edit --args "@$T/big.json"
+check "stage exit" $((RC))
+check "four stage calls" $([[ $(wc -l < "$STUB_DIR/emacs.stage.count") -eq 4 ]]; echo $?)
+check "stage slices" $([[ $(jq -r .data "$STUB_DIR/emacs.stage.1.args" | base64 -d | wc -c) -eq 98304 && $(jq -r .data "$STUB_DIR/emacs.stage.4.args" | base64 -d | wc -c) -eq $((300000 - 3 * 98304)) ]]; echo $?)
+sid=$(jq -r .id "$STUB_DIR/emacs.stage.1.args")
+check "stage same id and indexes" $([[ $(jq -r .id "$STUB_DIR/emacs.stage.4.args") == "$sid" && $(jq .index "$STUB_DIR/emacs.stage.4.args") -eq 3 ]]; echo $?)
+check "edit has staged, no text" $(jq -e --arg s "$sid" '.staged==$s and (has("text")|not) and .tick==7 and .buffer=="b"' "$STUB_DIR/emacs.edit.1.args" >/dev/null; echo $?)
+check "edit prints result" $(jq -e '.status=="applied"' <<<"$OUT" >/dev/null; echo $?)
+done_
+
+# unreachable
+setup; record emacs-1@h
+echo 3 > "$STUB_DIR/emacs.context.exit"
+echo 'Error: client target "emacs-1@h" not found' > "$STUB_DIR/emacs.context.stderr"
+run call context
+check "unreachable exit 2" $((RC == 2 ? 0 : 1))
+check "unreachable message" $([[ $ERR == *unreachable* ]]; echo $?)
+check "unreachable_since set" $(jq -e '.unreachable_since|numbers' "$RDIR/emacs-1@h.json" >/dev/null; echo $?)
+check "record kept at first" $([[ -f $RDIR/emacs-1@h.json ]]; echo $?)
+record emacs-1@h $(( $(date +%s) - 400 ))
+run call context
+check "stale unreachable exit 2" $((RC == 2 ? 0 : 1))
+check "stale unreachable deleted" $([[ ! -f $RDIR/emacs-1@h.json ]]; echo $?)
+done_
+
+# closed
+setup; record emacs-1@h
+echo '{"error":{"code":"link_closed","message":"closed by Emacs"}}' > "$STUB_DIR/emacs.context.out"
+run call context
+check "link_closed exit 1" $((RC == 1 ? 0 : 1))
+check "link_closed deleted" $([[ ! -f $RDIR/emacs-1@h.json ]]; echo $?)
+check "link_closed stderr" $([[ $ERR == *link_closed* ]]; echo $?)
+done_
+
+# other error
+setup; record emacs-1@h
+echo '{"error":{"code":"stale_buffer","message":"re-read"}}' > "$STUB_DIR/emacs.edit.out"
+run call edit buffer=b
+check "error exit 1" $((RC == 1 ? 0 : 1))
+check "error stderr" $([[ $ERR == *stale_buffer*re-read* ]]; echo $?)
+check "error keeps record" $([[ -f $RDIR/emacs-1@h.json ]]; echo $?)
+done_
+
+# rex failure
+setup; record emacs-1@h
+echo 1 > "$STUB_DIR/emacs.context.exit"
+echo 'Error: rexel does not offer "emacs.context"' > "$STUB_DIR/emacs.context.stderr"
+run call context
+check "rex failure exit 2" $((RC == 2 ? 0 : 1))
+check "rex failure stderr" $([[ $ERR == *"does not offer"* ]]; echo $?)
+done_
+
+# close
+setup; record emacs-1@h
+echo '{"closed":true}' > "$STUB_DIR/emacs.link.close.out"
+run close
+check "close exit" $((RC))
+check "close called" $(has "$STUB_DIR/calls" "emacs.link.close"; echo $?)
+check "close deleted" $([[ ! -f $RDIR/emacs-1@h.json ]]; echo $?)
+done_
+
+# output shapes
+setup; record emacs-1@h
+echo '{"performed_by":"emacs-1@h","result":{"line":9}}' > "$STUB_DIR/emacs.context.out"
+run call context; wrapped=$OUT
+echo '{"line":9}' > "$STUB_DIR/emacs.context.out"
+run call context
+check "wrapped and bare equal" $([[ $wrapped == "$OUT" && -n $OUT ]]; echo $?)
+done_
+
+# list
+setup; record emacs-1@h; record emacs-2@h
+echo '{"ok":true,"state":"ok"}' > "$STUB_DIR/emacs.link.ping.1.out"
+echo '{"error":{"code":"link_closed","message":"closed"}}' > "$STUB_DIR/emacs.link.ping.2.out"
+run list
+check "list exit" $((RC))
+check "list names" $([[ $OUT == *emacs-1@h*ok* && $OUT == *emacs-2@h*closed* ]]; echo $?)
+check "list pruned closed" $([[ -f $RDIR/emacs-1@h.json && ! -f $RDIR/emacs-2@h.json ]]; echo $?)
+done_
+
+# help
+setup; record emacs-1@h
+echo '[{"name":"emacs.context","description":"where Jim is","args":{}}]' > "$STUB_DIR/actions.out"
+run help
+check "help usage" $([[ $OUT == *Usage* ]]; echo $?)
+check "help actions" $([[ $OUT == *emacs.context*"where Jim is"* ]]; echo $?)
+check "help rex argv" $(has "$STUB_DIR/calls" "-C${sep}emacs-1@h${sep}actions${sep}--json"; echo $?)
+done_
+
+echo "emacs-link-test: $PASSES passed, $FAILS failed"
+[[ $FAILS -eq 0 ]]

@@ -374,14 +374,21 @@ only the agent's own call can revive it."
 
 ;; --- Mode line ---------------------------------------------------------------
 
+(defgroup cm/agent-link nil
+  "Links between this Emacs and agents over Rex."
+  :group 'tools)
+
 (defface cm/agent-link-ok '((t :inherit success))
-  "Face of the mode-line agent indicator when every link is healthy.")
+  "Face of the mode-line agent indicator when every link is healthy."
+  :group 'cm/agent-link)
 
 (defface cm/agent-link-warn '((t :inherit warning))
-  "Face of the mode-line agent indicator when a link waits or is idle.")
+  "Face of the mode-line agent indicator when a link waits or is idle."
+  :group 'cm/agent-link)
 
 (defface cm/agent-link-bad '((t :inherit error))
-  "Face of the mode-line agent indicator when a link is broken.")
+  "Face of the mode-line agent indicator when a link is broken."
+  :group 'cm/agent-link)
 
 (defvar cm/agent-link--mode-line-map
   (let ((map (make-sparse-keymap)))

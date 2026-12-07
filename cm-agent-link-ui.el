@@ -1,0 +1,362 @@
+;;; cm-agent-link-ui.el --- Commands and views for agent links  -*- lexical-binding: t; -*-
+;;; Commentary:
+;; What Jim touches of `cm-agent-link': linking an agent's terminal block
+;; (Emacs types a runnable connect line into it), unlinking, a picker for
+;; which agent an interaction goes to, pushing text to an agent through
+;; Rex, and a `list-buffers'-style view of the links.  Every command needs
+;; a rexel that offers client actions.
+;; See docs/plans/2026-12-07-emacs-agent-link-design.md.
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'tabulated-list)
+(require 'cm-agent-link)
+
+(declare-function rexel-block-buffers "rexel")
+(declare-function rexel-session-label "rexel")
+(defvar ghostel-program-status)
+
+;; --- Connect line and typing -------------------------------------------------
+
+(defun cm/agent-link--connect-line (link)
+  "Return the shell line that makes the agent accept LINK."
+  (format "emacs-link accept --emacs %s --token %s  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`."
+          (cm/agent-link-label) (cm/agent-link-token link)))
+
+(defun cm/agent-link--type (link text)
+  "Paste TEXT into LINK's terminal block and press RET.
+Signal a `user-error' when the link's server is unreachable.  A failure
+Rex reports afterwards is shown as a message."
+  (let ((conn (or (cm/agent-link--conn-for-host (cm/agent-link-host link))
+                  (user-error "Server of %s is unreachable" (cm/agent-link-name link))))
+        (name (cm/agent-link-name link)))
+    (cm/agent-link--request
+     conn "block.method"
+     `((session_id . ,(cm/agent-link-session-id link))
+       (block_id . ,(cm/agent-link-block-id link))
+       (method . "input")
+       (args . ((parts . [((paste . ,text)) ((key . "enter"))]))))
+     (lambda (_result err)
+       (when err
+         (message "Agent %s: typing failed: %s" name (alist-get 'message err)))))))
+
+(defun cm/agent-link--ensure-available ()
+  "Signal a `user-error' unless rexel offers client actions."
+  (unless (cm/agent-link-available-p)
+    (user-error "rexel has no client actions; update rexel")))
+
+;; --- Blocks ------------------------------------------------------------------
+
+(defun cm/agent-link--agent-buffer-p (buffer)
+  "Return non-nil when BUFFER reports a running agent program."
+  (with-current-buffer buffer (bound-and-true-p ghostel-program-status)))
+
+(defun cm/agent-link--block-buffers ()
+  "Return the attached rexel block buffers, buffers with an agent first."
+  (let ((buffers (and (fboundp 'rexel-block-buffers) (rexel-block-buffers))))
+    (append (seq-filter #'cm/agent-link--agent-buffer-p buffers)
+            (seq-remove #'cm/agent-link--agent-buffer-p buffers))))
+
+(defun cm/agent-link--pick-block-buffer (prompt)
+  "Return a rexel block buffer: the only one, else one picked with PROMPT.
+Buffers with an agent come first.  Signal a `user-error' with none."
+  (let ((buffers (or (cm/agent-link--block-buffers)
+                     (user-error "No Rex block is attached: C-x p t or M-x rexel-attach"))))
+    (if (cdr buffers)
+        (let ((names (mapcar #'buffer-name buffers)))
+          (get-buffer
+           (completing-read
+            prompt
+            (lambda (string pred action)
+              (if (eq action 'metadata)
+                  '(metadata
+                    (display-sort-function . identity)
+                    (annotation-function
+                     . (lambda (name)
+                         (and (cm/agent-link--agent-buffer-p (get-buffer name))
+                              "  agent"))))
+                (complete-with-action action names string pred)))
+            nil t)))
+      (car buffers))))
+
+(defun cm/agent-link--buffer-name (buffer)
+  "Return the name a link to the block of BUFFER should get."
+  (or (and (fboundp 'rexel-session-label)
+           (with-current-buffer buffer (rexel-session-label)))
+      (buffer-name buffer)))
+
+;; --- Commands ----------------------------------------------------------------
+
+;;;###autoload
+(defun cm/agent-link ()
+  "Link the agent in the Rex block at point, or in a picked attached block.
+Paste a runnable connect line into the block; the link stays `pending'
+until the agent runs it."
+  (interactive)
+  (cm/agent-link--ensure-available)
+  (let* ((buffer (if (cm/agent-link--block-location)
+                     (current-buffer)
+                   (cm/agent-link--pick-block-buffer "Link agent in block: ")))
+         (location (or (cm/agent-link--block-location buffer)
+                       (user-error "%s is not a Rex block" (buffer-name buffer))))
+         (link (cm/agent-link--add (nth 0 location) (nth 1 location) (nth 2 location)
+                                   (cm/agent-link--buffer-name buffer))))
+    (cm/agent-link--type link (cm/agent-link--connect-line link))
+    (message "Linking %s: the agent has to run the connect line" (cm/agent-link-name link))))
+
+(defun cm/agent-link--annotation (link)
+  "Return the completion annotation of LINK: host, state and program."
+  (format "  %s  %s%s" (or (cm/agent-link-host link) "local")
+          (cm/agent-link-state link)
+          (if (cm/agent-link-program link)
+              (concat "  " (cm/agent-link-program link))
+            "")))
+
+(defun cm/agent-link-read (prompt)
+  "Return a link, asking with PROMPT when there are several.
+One link is returned without a question; the current link is the default
+of the question.  Signal a `user-error' when there are no links."
+  (cm/agent-link--ensure-available)
+  (let ((links (reverse cm/agent-link--links)))
+    (cond
+     ((null links) (user-error "No agent is linked: M-x cm/agent-link"))
+     ((null (cdr links)) (car links))
+     (t
+      (let* ((names (mapcar #'cm/agent-link-name links))
+             (default (and (memq cm/agent-link--current links)
+                           (cm/agent-link-name cm/agent-link--current)))
+             (choice (completing-read
+                      prompt
+                      (lambda (string pred action)
+                        (if (eq action 'metadata)
+                            `(metadata
+                              (display-sort-function . identity)
+                              (annotation-function
+                               . ,(lambda (name)
+                                    (when-let* ((link (seq-find
+                                                       (lambda (l) (equal (cm/agent-link-name l) name))
+                                                       links)))
+                                      (cm/agent-link--annotation link)))))
+                          (complete-with-action action names string pred)))
+                      nil t nil nil default)))
+        (or (seq-find (lambda (l) (equal (cm/agent-link-name l) choice)) links)
+            (user-error "No agent named %s" choice)))))))
+
+;;;###autoload
+(defun cm/agent-unlink ()
+  "Close a link, picked when there are several."
+  (interactive)
+  (let ((link (cm/agent-link-read "Unlink agent: ")))
+    (cm/agent-link--remove link)
+    (message "Unlinked %s" (cm/agent-link-name link))))
+
+;;;###autoload
+(defun cm/consult-agents ()
+  "Pick the agent interactions go to by default, and make it current."
+  (interactive)
+  (let ((link (cm/agent-link-read "Current agent: ")))
+    (setq cm/agent-link--current link)
+    (cm/agent-link--changed)
+    (message "Current agent: %s" (cm/agent-link-name link))))
+
+(defun cm/agent-push--default ()
+  "Default text for `cm/agent-push': a request to answer the review here, if any."
+  (when (and (derived-mode-p 'diff-review-mode) buffer-file-name)
+    (format "Work through the open threads of the review %s, as ~/.config/emacs/docs/agent-guide/code-review.md describes."
+            (abbreviate-file-name buffer-file-name))))
+
+(defun cm/agent-push--target ()
+  "Return the link to push to.
+With links, one picked by `cm/agent-link-read'; with none, a transient
+link to an attached block, so pushing works before any link exists."
+  (if cm/agent-link--links
+      (cm/agent-link-read "Push to agent: ")
+    (let* ((buffer (cm/agent-link--pick-block-buffer "Push to block: "))
+           (location (or (cm/agent-link--block-location buffer)
+                         (user-error "%s is not a Rex block" (buffer-name buffer)))))
+      (cm/agent-link--make :conn (nth 0 location)
+                           :host (cm/agent-link--conn-host (nth 0 location))
+                           :session-id (nth 1 location) :block-id (nth 2 location)
+                           :name (buffer-name buffer)))))
+
+;;;###autoload
+(defun cm/agent-push (text)
+  "Type TEXT into an agent's Rex block and press RET.
+Interactively, TEXT is the active region, else read from the minibuffer;
+in a review's overview the default asks the agent to answer the review.
+Pasting into a block whose agent is not running asks first."
+  (interactive
+   (list (if (use-region-p)
+             (buffer-substring-no-properties (region-beginning) (region-end))
+           (let ((default (cm/agent-push--default)))
+             (read-string (if default "Push to agent (RET for the review): " "Push to agent: ")
+                          nil nil default)))))
+  (cm/agent-link--ensure-available)
+  (let ((link (cm/agent-push--target)))
+    (when (and (eq (cm/agent-link-state link) 'idle)
+               (not (y-or-n-p (format "No agent is running in %s; paste anyway? "
+                                      (cm/agent-link-name link)))))
+      (user-error "Not pushed"))
+    (cm/agent-link--type link text)
+    (message "Pushed to %s" (cm/agent-link-name link))))
+
+;; --- The links list ----------------------------------------------------------
+
+(defvar-local cm/agent-links--marked nil
+  "The links marked in this list, for `cm/agent-links-close-marked'.")
+
+(defvar cm/agent-links-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map tabulated-list-mode-map)
+    (define-key map (kbd "RET") #'cm/agent-links-open)
+    (define-key map "k" #'cm/agent-links-close)
+    (define-key map "m" #'cm/agent-links-mark)
+    (define-key map "u" #'cm/agent-links-unmark)
+    (define-key map "x" #'cm/agent-links-close-marked)
+    (define-key map "g" #'cm/agent-links-refresh)
+    (define-key map "c" #'cm/agent-links-set-current)
+    map)
+  "Keymap of `cm/agent-links-mode'.")
+
+(define-derived-mode cm/agent-links-mode tabulated-list-mode "Agent Links"
+  "Major mode listing the agent links of this Emacs.
+\\{cm/agent-links-mode-map}"
+  (setq tabulated-list-format [("Agent" 20 t) ("Host" 12 t) ("Health" 9 t)
+                               ("State" 26 t) ("Since" 8 nil)]
+        tabulated-list-padding 2)
+  (tabulated-list-init-header)
+  (add-hook 'cm/agent-link-changed-hook #'cm/agent-links--redraw))
+
+(defun cm/agent-links--since (link)
+  "Return how long ago LINK entered its state, like \"5m\"."
+  (let ((secs (max 0 (round (- (cm/agent-link--now) (cm/agent-link-since link))))))
+    (cond ((< secs 60) (format "%ds" secs))
+          ((< secs 3600) (format "%dm" (/ secs 60)))
+          ((< secs 86400) (format "%dh" (/ secs 3600)))
+          (t (format "%dd" (/ secs 86400))))))
+
+(defun cm/agent-links--health (link)
+  "Return LINK's state as a string with its health face."
+  (propertize (symbol-name (cm/agent-link-state link))
+              'face (pcase (cm/agent-link-state link)
+                      ('ok 'cm/agent-link-ok)
+                      ('broken 'cm/agent-link-bad)
+                      (_ 'cm/agent-link-warn))))
+
+(defun cm/agent-links--entry (link)
+  "Return the `tabulated-list-entries' item of LINK."
+  (list link
+        (vector (concat (if (eq link cm/agent-link--current) "* " "")
+                        (cm/agent-link-name link))
+                (or (cm/agent-link-host link) "local")
+                (cm/agent-links--health link)
+                (or (cm/agent-link-program link)
+                    (cm/agent-link-reason link) "")
+                (cm/agent-links--since link))))
+
+(defun cm/agent-links--render ()
+  "Print the links into the current list buffer, keeping the marks."
+  (setq cm/agent-links--marked (seq-filter (lambda (l) (memq l cm/agent-link--links))
+                                           cm/agent-links--marked)
+        tabulated-list-entries (mapcar #'cm/agent-links--entry
+                                       (reverse cm/agent-link--links)))
+  (tabulated-list-print t)
+  (save-excursion
+    (goto-char (point-min))
+    (while (not (eobp))
+      (when (memq (tabulated-list-get-id) cm/agent-links--marked)
+        (tabulated-list-put-tag "*"))
+      (forward-line 1))))
+
+(defun cm/agent-links--redraw ()
+  "Re-render the `*Agent Links*' buffer when it is alive."
+  (when-let* ((buffer (get-buffer "*Agent Links*")))
+    (with-current-buffer buffer
+      (cm/agent-links--render))))
+
+(defun cm/agent-links--at-point ()
+  "Return the link on the current line, or signal a `user-error'."
+  (let ((id (tabulated-list-get-id)))
+    (if (cm/agent-link-p id) id (user-error "No agent link on this line"))))
+
+;;;###autoload
+(defun cm/agent-links ()
+  "Show the agent links in the `*Agent Links*' buffer, and return it."
+  (interactive)
+  (cm/agent-link--ensure-available)
+  (let ((buffer (get-buffer-create "*Agent Links*")))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'cm/agent-links-mode)
+        (cm/agent-links-mode))
+      (cm/agent-links--render))
+    (when (called-interactively-p 'any)
+      (pop-to-buffer-same-window buffer))
+    buffer))
+
+(defun cm/agent-links-open ()
+  "Show the terminal of the link on this line in the selected window."
+  (interactive)
+  (let* ((link (cm/agent-links--at-point))
+         (buffer (cm/agent-link--block-buffer link)))
+    (if buffer
+        (switch-to-buffer buffer)
+      (cm/agent-link--show-block link))))
+
+(defun cm/agent-links-close ()
+  "Close the link on this line."
+  (interactive)
+  (cm/agent-link--remove (cm/agent-links--at-point)))
+
+(defun cm/agent-links-mark ()
+  "Mark the link on this line for `cm/agent-links-close-marked'."
+  (interactive)
+  (cl-pushnew (cm/agent-links--at-point) cm/agent-links--marked)
+  (tabulated-list-put-tag "*" t))
+
+(defun cm/agent-links-unmark ()
+  "Remove the mark of the link on this line."
+  (interactive)
+  (setq cm/agent-links--marked (delq (cm/agent-links--at-point) cm/agent-links--marked))
+  (tabulated-list-put-tag " " t))
+
+(defun cm/agent-links-close-marked ()
+  "Close every marked link."
+  (interactive)
+  (let ((marked cm/agent-links--marked))
+    (setq cm/agent-links--marked nil)
+    (dolist (link marked)
+      (when (memq link cm/agent-link--links)
+        (cm/agent-link--remove link)))))
+
+(defun cm/agent-links-set-current ()
+  "Make the link on this line the current agent."
+  (interactive)
+  (setq cm/agent-link--current (cm/agent-links--at-point))
+  (cm/agent-link--changed))
+
+(defun cm/agent-links-refresh ()
+  "Re-render the list, and ask each reachable agent's block for its program.
+The list is rendered again when the answers arrive."
+  (interactive)
+  (cm/agent-links--render)
+  (let ((buffer (current-buffer)))
+    (dolist (link cm/agent-link--links)
+      (when-let* ((conn (cm/agent-link--conn-for-host (cm/agent-link-host link))))
+        (condition-case err
+            (cm/agent-link--request
+             conn "block.method"
+             `((session_id . ,(cm/agent-link-session-id link))
+               (block_id . ,(cm/agent-link-block-id link))
+               (method . "program_status"))
+             (lambda (result err)
+               (when (and (not err) (memq link cm/agent-link--links))
+                 (setf (cm/agent-link-program link) (cm/agent-link--program-state result))
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer (cm/agent-links--render))))))
+          (error (message "Agent %s: %s" (cm/agent-link-name link)
+                          (error-message-string err))))))))
+
+(provide 'cm-agent-link-ui)
+;;; cm-agent-link-ui.el ends here

@@ -27,7 +27,9 @@
 (declare-function rexel-block-location "rexel")
 (declare-function rexel-client-actions-update "rexel")
 (declare-function cm/rexel-connect-hosts "init")
-(declare-function cm/agent-links "cm-agent-links")
+(declare-function cm/agent-links "cm-agent-link-ui")
+(declare-function rexel-block-buffer "rexel")
+(declare-function rexel-show-block "rexel")
 (defvar rexel-client-label)
 (defvar rexel-client-actions)
 
@@ -96,6 +98,20 @@ CALLBACK receives the result and the error object, one of them nil."
   "Return (CONN SESSION-ID BLOCK-ID) for the Rex block BUFFER shows, or nil.
 BUFFER defaults to the current buffer."
   (and (fboundp 'rexel-block-location) (rexel-block-location buffer)))
+
+(defun cm/agent-link--block-buffer (link)
+  "Return the live rexel buffer that shows LINK's block, or nil."
+  (and (fboundp 'rexel-block-buffer)
+       (rexel-block-buffer (cm/agent-link-block-id link)
+                           (cm/agent-link--conn-for-host (cm/agent-link-host link)))))
+
+(defun cm/agent-link--show-block (link)
+  "Show LINK's block in the selected window, attaching it when needed.
+Signal a `user-error' when the link's server has no ready connection.
+Attaching is asynchronous: the block appears once the server answers."
+  (let ((conn (or (cm/agent-link--conn-for-host (cm/agent-link-host link))
+                  (user-error "Server of %s is unreachable" (cm/agent-link-name link)))))
+    (rexel-show-block conn (cm/agent-link-session-id link) (cm/agent-link-block-id link))))
 
 (defun cm/agent-link--conn-for-host (host)
   "Return the ready connection to the server labelled HOST, or nil.

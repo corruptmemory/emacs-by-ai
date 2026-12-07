@@ -1,0 +1,138 @@
+;;; cm-agent-link-ui-tests.el --- Tests for cm-agent-link-ui  -*- lexical-binding: t; -*-
+;;; Code:
+(require 'ert)
+(require 'cl-lib)
+(require 'cm-agent-link-ui)
+
+(defvar cm/agent-link-ui-test--typed nil
+  "The (LINK . TEXT) pairs `cm/agent-link--type' received during a test.")
+
+(defmacro cm/agent-link-ui-test--with (&rest body)
+  "Run BODY with no links and a stub adapter that records typed text."
+  (declare (indent 0))
+  `(let ((cm/agent-link--links nil)
+         (cm/agent-link--current nil)
+         (cm/agent-link--closed-tokens (make-hash-table :test #'equal))
+         (cm/agent-link-changed-hook nil)
+         (cm/agent-link--timer nil)
+         (cm/agent-link-ui-test--typed nil))
+     (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () t))
+               ((symbol-function 'cm/agent-link--ensure-timer) #'ignore)
+               ((symbol-function 'cm/agent-link--stop-timer) #'ignore)
+               ((symbol-function 'cm/agent-link--conn-host)
+                (lambda (conn) (and (not (eq conn 'local)) (format "%s" conn))))
+               ((symbol-function 'cm/agent-link--type)
+                (lambda (link text) (push (cons link text) cm/agent-link-ui-test--typed))))
+       ,@body)))
+
+(defun cm/agent-link-ui-test--link (conn block name &optional state)
+  "Add a link on CONN to BLOCK named NAME, in STATE when given."
+  (let ((link (cm/agent-link--add conn "s1" block name)))
+    (when state (setf (cm/agent-link-state link) state))
+    link))
+
+(ert-deftest cm/agent-link-ui-connect-line ()
+  (cm/agent-link-ui-test--with
+    (let ((link (cm/agent-link--make :token "abc")))
+      (cl-letf (((symbol-function 'cm/agent-link-label) (lambda () "emacs-1@h")))
+        (should (equal (cm/agent-link--connect-line link)
+                       "emacs-link accept --emacs emacs-1@h --token abc  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`."))))))
+
+(ert-deftest cm/agent-link-ui-link-sends-line ()
+  (cm/agent-link-ui-test--with
+    (cl-letf (((symbol-function 'cm/agent-link--block-location)
+               (lambda (&optional _b) '(local "s1" "b1"))))
+      (with-temp-buffer
+        (cm/agent-link)
+        (should (= 1 (length cm/agent-link--links)))
+        (should (eq 'pending (cm/agent-link-state (car cm/agent-link--links))))
+        (should (= 1 (length cm/agent-link-ui-test--typed)))
+        (should (equal (cdar cm/agent-link-ui-test--typed)
+                       (cm/agent-link--connect-line (car cm/agent-link--links))))))))
+
+(ert-deftest cm/agent-link-ui-read-single-no-prompt ()
+  (cm/agent-link-ui-test--with
+    (let ((link (cm/agent-link-ui-test--link 'local "b1" "one")))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) (ert-fail "prompted"))))
+        (should (eq link (cm/agent-link-read "Agent: ")))))))
+
+(ert-deftest cm/agent-link-ui-read-several-and-none ()
+  (cm/agent-link-ui-test--with
+    (should-error (cm/agent-link-read "Agent: ") :type 'user-error)
+    (let ((a (cm/agent-link-ui-test--link 'local "b1" "one"))
+          (b (cm/agent-link-ui-test--link 'local "b2" "two"))
+          default)
+      (setq cm/agent-link--current a)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_p table _pred _req _init _hist def)
+                   (setq default def)
+                   (should (assoc 'annotation-function (cdr (funcall table "" nil 'metadata))))
+                   "two")))
+        (should (eq b (cm/agent-link-read "Agent: ")))
+        (should (equal default "one"))))))
+
+(ert-deftest cm/agent-link-ui-push-idle-asks ()
+  (cm/agent-link-ui-test--with
+    (let ((idle (cm/agent-link-ui-test--link 'local "b1" "one" 'idle)))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
+        (should-error (cm/agent-push "hi") :type 'user-error))
+      (should-not cm/agent-link-ui-test--typed)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+        (cm/agent-push "hi"))
+      (should (equal (list (cons idle "hi")) cm/agent-link-ui-test--typed)))
+    (setq cm/agent-link--links nil cm/agent-link-ui-test--typed nil)
+    (let ((ok (cm/agent-link-ui-test--link 'local "b2" "two" 'ok)))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "asked"))))
+        (cm/agent-push "yo"))
+      (should (equal (list (cons ok "yo")) cm/agent-link-ui-test--typed)))))
+
+(ert-deftest cm/agent-link-ui-push-fallback ()
+  (cm/agent-link-ui-test--with
+    (let ((buf (generate-new-buffer " *block*")))
+      (unwind-protect
+          (cl-letf (((symbol-function 'rexel-block-buffers) (lambda () (list buf)))
+                    ((symbol-function 'cm/agent-link--block-location)
+                     (lambda (&optional _b) '(local "s1" "b9"))))
+            (cm/agent-push "hello")
+            (should (= 1 (length cm/agent-link-ui-test--typed)))
+            (should (equal "hello" (cdar cm/agent-link-ui-test--typed)))
+            (should (equal "b9" (cm/agent-link-block-id (caar cm/agent-link-ui-test--typed))))
+            (should-not cm/agent-link--links))
+        (kill-buffer buf)))))
+
+(ert-deftest cm/agent-link-ui-list-rows ()
+  (cm/agent-link-ui-test--with
+    (let* ((a (cm/agent-link-ui-test--link 'local "b1" "alpha" 'ok))
+           (b (cm/agent-link-ui-test--link 'box "b2" "beta" 'broken)))
+      (with-current-buffer (cm/agent-links)
+        (unwind-protect
+            (progn
+              (should (= 2 (length tabulated-list-entries)))
+              (let ((row (cadr (assq a tabulated-list-entries))))
+                (should (equal (aref row 0) "alpha"))
+                (should (equal (aref row 1) "local"))
+                (should (equal (substring-no-properties (aref row 2)) "ok")))
+              (let ((row (cadr (assq b tabulated-list-entries))))
+                (should (equal (aref row 1) "box"))
+                (should (equal (substring-no-properties (aref row 2)) "broken")))
+              (goto-char (point-min))
+              (while (not (eq (tabulated-list-get-id) a)) (forward-line 1))
+              (cm/agent-links-close)
+              (should (equal (list b) cm/agent-link--links))
+              (should (= 1 (length tabulated-list-entries)))
+              (cm/agent-link-ui-test--link 'local "b3" "gamma")
+              (goto-char (point-min))
+              (cm/agent-links-mark) (cm/agent-links-mark)
+              (cm/agent-links-close-marked)
+              (should-not cm/agent-link--links))
+          (kill-buffer (current-buffer)))))))
+
+(ert-deftest cm/agent-link-ui-unavailable ()
+  (cm/agent-link-ui-test--with
+    (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () nil)))
+      (let ((err (should-error (cm/agent-link) :type 'user-error)))
+        (should (equal (cadr err) "rexel has no client actions; update rexel"))))))
+
+(provide 'cm-agent-link-ui-tests)
+;;; cm-agent-link-ui-tests.el ends here

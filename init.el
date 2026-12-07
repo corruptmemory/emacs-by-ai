@@ -1251,7 +1251,7 @@ ARGS are CONN, BID and ACTION; a nil ACTION becomes `cm/rexel--here-action'."
 ;; actions `cm/agent-link-install' does nothing and the commands signal a
 ;; user-error.
 (with-eval-after-load 'rexel
-  (when (load (locate-user-emacs-file "cm-agent-link") t)
+  (when (featurep 'cm-agent-link)
     (load (locate-user-emacs-file "cm-agent-actions") t)
     (load (locate-user-emacs-file "cm-agent-link-ui") t)
     (cm/agent-link-install)))
@@ -2831,7 +2831,7 @@ independently without cross-contamination."
 ;;   (cm/ai-paragraph-at-point), (cm/ai-line-at-point),
 ;;   (cm/ai-region-or-paragraph), (cm/ai-org-subtree-at-point),
 ;;   (cm/ai-nearby-lines nil N); each returns a package (see cm-ai-bridge.el)
-;;   and takes an optional TARGET (buffer name or file path) and the keyword :as 'json..
+;;   and takes an optional TARGET (buffer name or file path) and the keyword :as 'json.
 
 ;; Non-interactive core (packages protocol, shared helpers, remote reads, write
 ;; path) lives in cm-ai-bridge.el.
@@ -2841,11 +2841,12 @@ independently without cross-contamination."
   "Keymap for the agent link and AI bridge commands under `C-c a'.")
 (global-set-key (kbd "C-c a") cm/ai-map)
 
-(autoload 'cm/agent-link "cm-agent-link-ui" nil t)
-(autoload 'cm/consult-agents "cm-agent-link-ui" nil t)
-(autoload 'cm/agent-push "cm-agent-link-ui" nil t)
-(autoload 'cm/agent-unlink "cm-agent-link-ui" nil t)
-(autoload 'cm/agent-links "cm-agent-link-ui" nil t)
+(load (locate-user-emacs-file "cm-agent-link") t)   ; no rexel needed; the UI file requires it
+(autoload 'cm/agent-link (locate-user-emacs-file "cm-agent-link-ui") nil t)
+(autoload 'cm/consult-agents (locate-user-emacs-file "cm-agent-link-ui") nil t)
+(autoload 'cm/agent-push (locate-user-emacs-file "cm-agent-link-ui") nil t)
+(autoload 'cm/agent-unlink (locate-user-emacs-file "cm-agent-link-ui") nil t)
+(autoload 'cm/agent-links (locate-user-emacs-file "cm-agent-link-ui") nil t)
 (define-key cm/ai-map (kbd "l") #'cm/agent-link)
 (define-key cm/ai-map (kbd "a") #'cm/consult-agents)
 (define-key cm/ai-map (kbd "p") #'cm/agent-push)

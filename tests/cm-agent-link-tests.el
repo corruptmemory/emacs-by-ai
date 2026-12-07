@@ -1,0 +1,332 @@
+;;; cm-agent-link-tests.el --- Tests for cm-agent-link  -*- lexical-binding: t; -*-
+;;; Code:
+(require 'ert)
+(require 'cl-lib)
+(require 'cm-agent-link)
+
+(defvar rexel-client-label)
+(defvar rexel-client-actions)
+
+(defmacro cm/agent-link-test--with (&rest body)
+  "Run BODY with no links, empty stores, a private registry and a stub adapter."
+  (declare (indent 0))
+  `(let ((cm/agent-link--links nil)
+         (cm/agent-link--current nil)
+         (cm/agent-link--closed-tokens (make-hash-table :test #'equal))
+         (cm/agent-link--pages (make-hash-table :test #'equal))
+         (cm/agent-link--stages (make-hash-table :test #'equal))
+         (cm/agent-link--actions (copy-sequence cm/agent-link--actions))
+         (cm/agent-link-changed-hook nil))
+     (cl-letf (((symbol-function 'cm/agent-link--conn-host) (lambda (_conn) nil))
+               ((symbol-function 'cm/agent-link--request)
+                (lambda (&rest _) (error "No Rex server in tests")))
+               ((symbol-function 'cm/agent-link--connections) (lambda () nil))
+               ((symbol-function 'cm/agent-link--conn-ready-p) (lambda (_conn) t))
+               ((symbol-function 'cm/agent-link--block-location)
+                (lambda (&optional _buffer) nil)))
+       ,@body)))
+
+(defun cm/agent-link-test--call (name args &optional block-id)
+  "Dispatch the action emacs.NAME with ARGS, as called from BLOCK-ID."
+  (let ((full (concat "emacs." name)))
+    (cm/agent-link--dispatch
+     full args `((conn . test-conn) (call_id . "c1") (action . ,full)
+                 (origin . "cli") (session_id . nil) (block_id . ,block-id)
+                 (requester . "rex")))))
+
+(defun cm/agent-link-test--code (result)
+  "Return the error code of RESULT, or nil when it is no error."
+  (alist-get 'code (alist-get 'error result)))
+
+(defun cm/agent-link-test--token (link)
+  "Return the token argument of LINK."
+  (cons 'token (cm/agent-link-token link)))
+
+(ert-deftest cm/agent-link-label-format ()
+  (let ((label (cm/agent-link-label)))
+    (should (string-match-p "\\`emacs-[0-9]+@.+\\'" label))
+    (should (string-prefix-p (format "emacs-%d@" (emacs-pid)) label))))
+
+(ert-deftest cm/agent-link-token-shape ()
+  (let ((a (cm/agent-link--new-token))
+        (b (cm/agent-link--new-token)))
+    (should (string-match-p "\\`[0-9a-f]\\{32\\}\\'" a))
+    (should (string-match-p "\\`[0-9a-f]\\{32\\}\\'" b))
+    (should-not (equal a b))))
+
+(ert-deftest cm/agent-link-add-reuses-and-names ()
+  (cm/agent-link-test--with
+    (let* ((runs 0)
+           (_ (add-hook 'cm/agent-link-changed-hook (lambda () (cl-incf runs))))
+           (a (cm/agent-link--add 'conn "s1" "b1" "x"))
+           (a2 (cm/agent-link--add 'conn "s1" "b1" "x"))
+           (b (cm/agent-link--add 'conn "s1" "b2" "x"))
+           (c (cm/agent-link--add 'conn "s2" "b3" "x")))
+      (should (eq a a2))
+      (should (equal (cm/agent-link-name a) "x"))
+      (should (equal (cm/agent-link-name b) "x:2"))
+      (should (equal (cm/agent-link-name c) "x:3"))
+      (should (eq (cm/agent-link-state a) 'pending))
+      (should (eq (cm/agent-link-state b) 'pending))
+      (should (equal (cm/agent-link-block-id b) "b2"))
+      (should (equal (cm/agent-link-session-id c) "s2"))
+      (should-not (equal (cm/agent-link-token a) (cm/agent-link-token b)))
+      (should (= (length cm/agent-link--links) 3))
+      (should (= runs 3)))))
+
+(ert-deftest cm/agent-link-dispatch-token-checks ()
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
+          (gone (cm/agent-link--add 'conn "s1" "b2" "y")))
+      (cm/agent-link--remove gone)
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call "link.ping" '((token . "nope"))))
+                     "no_link"))
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call "link.ping" nil))
+                     "no_link"))
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call
+                       "link.ping" (list (cm/agent-link-test--token gone))))
+                     "link_closed"))
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call
+                       "link.ping" (list (cm/agent-link-test--token link)) "b9"))
+                     "wrong_block"))
+      (let ((result (cm/agent-link-test--call
+                     "link.ping" (list (cm/agent-link-test--token link)))))
+        (should-not (cm/agent-link-test--code result))
+        (should (eq (alist-get 'ok result) t)))
+      (let ((result (cm/agent-link-test--call
+                     "link.ping" (list (cm/agent-link-test--token link)) "b1")))
+        (should-not (cm/agent-link-test--code result))))))
+
+(ert-deftest cm/agent-link-accept-confirms ()
+  (cm/agent-link-test--with
+    (let* ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
+           (result (cm/agent-link-test--call
+                    "link.accept" (list (cm/agent-link-test--token link)) "b1")))
+      (should (eq (cm/agent-link-state link) 'ok))
+      (should (equal (alist-get 'emacs result) (cm/agent-link-label)))
+      (should (equal (alist-get 'host result) (system-name)))
+      (should (assq 'project_root result))
+      (should (vectorp (alist-get 'actions result)))
+      (should (seq-contains-p (alist-get 'actions result) "emacs.link.ping"))
+      (should (json-serialize result)))))
+
+(ert-deftest cm/agent-link-close-removes ()
+  (cm/agent-link-test--with
+    (let* ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
+           (token (list (cm/agent-link-test--token link)))
+           (messages nil))
+      (setq cm/agent-link--current link)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+        (should (equal (cm/agent-link-test--call "link.close" token)
+                       '((closed . t)))))
+      (should-not (memq link cm/agent-link--links))
+      (should-not cm/agent-link--current)
+      (should (seq-some (lambda (m) (string-search "x" m)) messages))
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call "link.ping" token))
+                     "link_closed")))))
+
+(ert-deftest cm/agent-link-error-becomes-result ()
+  (cm/agent-link-test--with
+    (cm/agent-link-define-action
+     "test.app-error" "App error" "Signal an application error." nil nil
+     (lambda (_link _args) (cm/agent-link-error "stale_buffer" "x %d" 1)))
+    (cm/agent-link-define-action
+     "test.plain-error" "Plain error" "Signal a plain error." nil nil
+     (lambda (_link _args) (error "Boom")))
+    (let ((token (list (cm/agent-link-test--token
+                        (cm/agent-link--add 'conn "s1" "b1" "x")))))
+      (should (equal (cm/agent-link-test--call "test.app-error" token)
+                     '((error (code . "stale_buffer") (message . "x 1")))))
+      (let ((result (cm/agent-link-test--call "test.plain-error" token)))
+        (should (equal (cm/agent-link-test--code result) "failed"))
+        (should (string-search "Boom" (alist-get 'message
+                                                 (alist-get 'error result))))))))
+
+(ert-deftest cm/agent-link-bad-result ()
+  (cm/agent-link-test--with
+    (cm/agent-link-define-action
+     "test.strings" "Strings" "Return a list of strings." nil nil
+     (lambda (_link _args) (list "a" "b")))
+    (let ((token (list (cm/agent-link-test--token
+                        (cm/agent-link--add 'conn "s1" "b1" "x")))))
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call "test.strings" token))
+                     "bad_result")))))
+
+(defun cm/agent-link-test--big-text ()
+  "Return text whose result ((text . TEXT)) is 300000 bytes of JSON.
+The JSON has \"é😀\" across each 98304-byte page boundary."
+  (let ((pieces nil)
+        (pos 9))                        ; {"text":" comes first
+    (dolist (boundary '(98304 196608 294912))
+      (push (make-string (- boundary 3 pos) ?a) pieces)
+      (push "é😀" pieces)               ; 2 + 4 bytes from BOUNDARY - 3
+      (setq pos (+ boundary 3)))
+    (push (make-string (- 300000 2 pos) ?a) pieces)
+    (apply #'concat (nreverse pieces))))
+
+(ert-deftest cm/agent-link-paging-roundtrip ()
+  (cm/agent-link-test--with
+    (let* ((text (cm/agent-link-test--big-text))
+           (big `((text . ,text)))
+           (token (cm/agent-link-test--token
+                   (cm/agent-link--add 'conn "s1" "b1" "x"))))
+      (should (= (string-bytes (encode-coding-string (json-serialize big) 'utf-8))
+                 300000))
+      (cm/agent-link-define-action "test.big" "Big" "Return a big result." nil nil
+                                   (lambda (_link _args) big))
+      (let* ((result (cm/agent-link-test--call "test.big" (list token)))
+             (paged (alist-get 'paged result))
+             (id (alist-get 'id paged))
+             (bytes nil))
+        (should (stringp id))
+        (should (= (alist-get 'pages paged) 4))
+        (should (= (alist-get 'bytes paged) 300000))
+        (dotimes (i 4)
+          (let ((page (cm/agent-link-test--call
+                       "page" `(,token (id . ,id) (index . ,i)))))
+            (should-not (cm/agent-link-test--code page))
+            (should (= (alist-get 'index page) i))
+            (should (= (alist-get 'pages page) 4))
+            (push (base64-decode-string (alist-get 'data page)) bytes)))
+        (should (equal (json-parse-string
+                        (decode-coding-string (apply #'concat (nreverse bytes))
+                                              'utf-8)
+                        :object-type 'alist)
+                       big))))))
+
+(ert-deftest cm/agent-link-page-unknown ()
+  (cm/agent-link-test--with
+    (let ((token (cm/agent-link-test--token
+                  (cm/agent-link--add 'conn "s1" "b1" "x"))))
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call
+                       "page" `(,token (id . "nope") (index . 0))))
+                     "unknown_page")))))
+
+(ert-deftest cm/agent-link-stage-roundtrip ()
+  (cm/agent-link-test--with
+    (let* ((text "héllo wörld 😀 ünïcode ✓ done")
+           (bytes (encode-coding-string text 'utf-8))
+           ;; Byte 2 splits é, byte 16 splits 😀.
+           (pieces (list (substring bytes 0 2) (substring bytes 2 16)
+                         (substring bytes 16)))
+           (token (cm/agent-link-test--token
+                   (cm/agent-link--add 'conn "s1" "b1" "x")))
+           (received nil))
+      (cm/agent-link-define-action "test.echo" "Echo" "Keep the arguments." nil nil
+                                   (lambda (_link args) (setq received args)
+                                     '((ok . t))))
+      (let ((total 0))
+        (dolist (i '(0 2 1))
+          (let ((result (cm/agent-link-test--call
+                         "stage" `(,token (id . "st1") (index . ,i)
+                                          (data . ,(base64-encode-string
+                                                    (nth i pieces) t))))))
+            (cl-incf total (length (nth i pieces)))
+            (should (equal result `((staged . ,total)))))))
+      (should (equal (cm/agent-link-test--call
+                      "test.echo" `(,token (staged . "st1") (buffer . "b")))
+                     '((ok . t))))
+      (should (equal (alist-get 'text received) text))
+      (should (equal (alist-get 'buffer received) "b"))
+      (should-not (assq 'staged received))
+      (should (equal (cm/agent-link-test--code
+                      (cm/agent-link-test--call
+                       "test.echo" `(,token (staged . "nope"))))
+                     "unknown_stage")))))
+
+(ert-deftest cm/agent-link-store-expiry ()
+  (cm/agent-link-test--with
+    (let* ((now 1000.0)
+           (token (cm/agent-link-test--token
+                   (cm/agent-link--add 'conn "s1" "b1" "x")))
+           (big `((text . ,(make-string 140000 ?a))))
+           (page-id nil))
+      (cm/agent-link-define-action "test.big" "Big" "Return a big result." nil nil
+                                   (lambda (_link _args) big))
+      (cm/agent-link-define-action "test.echo" "Echo" "Answer ok." nil nil
+                                   (lambda (_link _args) '((ok . t))))
+      (cl-letf (((symbol-function 'float-time) (lambda (&optional _time) now)))
+        (setq page-id (alist-get 'id (alist-get 'paged (cm/agent-link-test--call
+                                                        "test.big" (list token)))))
+        (cm/agent-link-test--call
+         "stage" `(,token (id . "st1") (index . 0)
+                          (data . ,(base64-encode-string "abc" t))))
+        (setq now 1299.0)
+        (should-not (cm/agent-link-test--code
+                     (cm/agent-link-test--call
+                      "page" `(,token (id . ,page-id) (index . 0)))))
+        (setq now 1301.0)
+        (should (equal (cm/agent-link-test--code
+                        (cm/agent-link-test--call
+                         "page" `(,token (id . ,page-id) (index . 0))))
+                       "unknown_page"))
+        (should (equal (cm/agent-link-test--code
+                        (cm/agent-link-test--call
+                         "test.echo" `(,token (staged . "st1"))))
+                       "unknown_stage"))
+        (should (zerop (hash-table-count cm/agent-link--pages)))
+        (should (zerop (hash-table-count cm/agent-link--stages)))))))
+
+(ert-deftest cm/agent-link-successful-call-marks-ok ()
+  (cm/agent-link-test--with
+    (cm/agent-link-define-action "test.echo" "Echo" "Answer ok." nil nil
+                                 (lambda (_link _args) '((ok . t))))
+    (let* ((runs 0)
+           (link (cm/agent-link--add 'conn "s1" "b1" "x"))
+           (idle (cm/agent-link--add 'conn "s1" "b2" "y")))
+      (setf (cm/agent-link-state link) 'retrying
+            (cm/agent-link-failures link) 3
+            (cm/agent-link-reason link) "server unreachable"
+            (cm/agent-link-state idle) 'idle)
+      (add-hook 'cm/agent-link-changed-hook (lambda () (cl-incf runs)))
+      (cm/agent-link-test--call "test.echo" (list (cm/agent-link-test--token link)))
+      (should (eq (cm/agent-link-state link) 'ok))
+      (should (zerop (cm/agent-link-failures link)))
+      (should-not (cm/agent-link-reason link))
+      (should (= runs 1))
+      (cm/agent-link-test--call "test.echo" (list (cm/agent-link-test--token idle)))
+      (should (eq (cm/agent-link-state idle) 'idle)))))
+
+(ert-deftest cm/agent-link-install-replaces-emacs-actions ()
+  (cm/agent-link-test--with
+    (let ((rexel-client-label nil)
+          (rexel-client-actions '((:name "other" :title "Other")
+                                  (:name "emacs.stale" :title "Stale")))
+          (updates 0))
+      (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () nil))
+                ((symbol-function 'rexel-client-actions-update)
+                 (lambda () (cl-incf updates))))
+        (should-not (cm/agent-link-install))
+        (should-not rexel-client-label)
+        (should (= updates 0)))
+      (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () t))
+                ((symbol-function 'rexel-client-actions-update)
+                 (lambda () (cl-incf updates))))
+        (should (cm/agent-link-install))
+        (should (eq rexel-client-label #'cm/agent-link-label))
+        (should (= updates 1))
+        (let ((names (mapcar (lambda (spec) (plist-get spec :name))
+                             rexel-client-actions)))
+          (should (equal (car names) "other"))
+          (should-not (member "emacs.stale" names))
+          (should (member "emacs.link.ping" names)))
+        (let ((ping (seq-find (lambda (spec)
+                                (equal (plist-get spec :name) "emacs.link.ping"))
+                              rexel-client-actions)))
+          (should (equal (alist-get 'required (plist-get ping :args)) ["token"]))
+          (should (json-serialize (plist-get ping :args)))
+          (should (equal (cm/agent-link-test--code
+                          (funcall (plist-get ping :function)
+                                   '((token . "nope")) '((block_id . nil))))
+                         "no_link")))))))
+
+(provide 'cm-agent-link-tests)
+;;; cm-agent-link-tests.el ends here

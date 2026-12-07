@@ -1,0 +1,497 @@
+;;; cm-agent-link.el --- Links between this Emacs and agents over Rex  -*- lexical-binding: t; -*-
+;;; Commentary:
+;; A link lets an agent running in a Rex terminal call actions this Emacs
+;; declares on the Rex servers it reaches through rexel.  Each link belongs
+;; to one terminal block and carries a random token, the agent's proof; the
+;; agent passes it with every call.  Every declared action runs through
+;; `cm/agent-link--dispatch', which checks the token and the calling block,
+;; turns a staged text into a `text' argument, catches errors into error
+;; results, and pages a result whose JSON is too large for one reply.
+;;
+;; All Rex access goes through the adapter functions below, so the rest of
+;; the library loads and runs without rexel, and tests replace them.  The
+;; library loads without the rexel feature it needs; `cm/agent-link-install'
+;; does nothing until rexel offers client actions.
+;; See docs/plans/2026-12-07-emacs-agent-link-design.md.
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+
+(declare-function project-root "project")
+(declare-function rexel-request "rexel")
+(declare-function rexel-connections "rexel")
+(declare-function rexel-connection-host "rexel")
+(declare-function rexel-connection-ready-p "rexel")
+(declare-function rexel-block-location "rexel")
+(declare-function rexel-client-actions-update "rexel")
+(defvar rexel-client-label)
+(defvar rexel-client-actions)
+
+;; --- Links -------------------------------------------------------------------
+
+(cl-defstruct (cm/agent-link (:constructor cm/agent-link--make) (:copier nil))
+  "A link between this Emacs and the agent in one Rex terminal block.
+ID is a short local number for the UI and TOKEN the agent's proof.
+CONN is the rexel connection to the agent's server and HOST that
+server's label, nil for this machine.  SESSION-ID and BLOCK-ID name the
+agent's terminal, and NAME is the link's unique display name.  STATE is
+one of `pending', `ok', `idle', `retrying' or `broken', entered at SINCE
+\(a `float-time').  FAILURES, NEXT-CHECK and REASON are health
+bookkeeping: consecutive failed checks, when the next check is due, and
+why the link is not `ok'."
+  id token conn host session-id block-id name state since failures
+  next-check reason)
+
+(defvar cm/agent-link--links nil
+  "The links of this Emacs, newest first.")
+
+(defvar cm/agent-link--current nil
+  "The link interactions default to, or nil.")
+
+(defvar cm/agent-link-changed-hook nil
+  "Hook run with no arguments whenever links or their states change.")
+
+(defvar cm/agent-link--closed-tokens (make-hash-table :test #'equal)
+  "Tokens of closed links, so a late call learns the link was closed.")
+
+(defvar cm/agent-link--last-id 0
+  "The ID given to the newest link.")
+
+(defun cm/agent-link--changed ()
+  "Run `cm/agent-link-changed-hook', showing its errors as messages."
+  (with-demoted-errors "cm/agent-link: changed hook: %S"
+    (run-hooks 'cm/agent-link-changed-hook)))
+
+;; --- Rex adapter -------------------------------------------------------------
+
+(defun cm/agent-link--request (conn method payload callback)
+  "Call METHOD of Rex's control API with PAYLOAD on the connection CONN.
+CALLBACK receives the result and the error object, one of them nil."
+  (rexel-request conn method payload callback))
+
+(defun cm/agent-link--connections ()
+  "Return rexel's open, welcomed server connections."
+  (and (fboundp 'rexel-connections) (rexel-connections)))
+
+(defun cm/agent-link--conn-host (conn)
+  "Return the host label of the connection CONN, nil for this machine."
+  (rexel-connection-host conn))
+
+(defun cm/agent-link--conn-ready-p (conn)
+  "Return non-nil when the connection CONN is open and welcomed."
+  (rexel-connection-ready-p conn))
+
+(defun cm/agent-link--block-location (&optional buffer)
+  "Return (CONN SESSION-ID BLOCK-ID) for the Rex block BUFFER shows, or nil.
+BUFFER defaults to the current buffer."
+  (and (fboundp 'rexel-block-location) (rexel-block-location buffer)))
+
+(defun cm/agent-link-available-p ()
+  "Return non-nil when rexel is loadable and offers client actions."
+  (and (or (featurep 'rexel)
+           (with-demoted-errors "cm/agent-link: loading rexel: %S"
+             (require 'rexel nil t)))
+       (fboundp 'rexel-client-actions-update)))
+
+;; --- Identity and tokens -----------------------------------------------------
+
+(defun cm/agent-link-label ()
+  "Return the label Rex shows for this Emacs, \"emacs-PID@SYSTEM-NAME\"."
+  (format "emacs-%d@%s" (emacs-pid) (system-name)))
+
+(defun cm/agent-link--new-token ()
+  "Return a fresh random token of 32 lowercase hex characters.
+The bits come from /dev/urandom when it is readable, else from a hash of
+`random', the time and the process ID."
+  (let ((bytes (and (file-readable-p "/dev/urandom")
+                    (ignore-errors
+                      (with-temp-buffer
+                        (set-buffer-multibyte nil)
+                        (insert-file-contents-literally "/dev/urandom" nil nil 16)
+                        (buffer-string))))))
+    (if (= (length bytes) 16)
+        (mapconcat (lambda (byte) (format "%02x" byte)) bytes "")
+      (substring (secure-hash 'sha256 (format "%S %S %S %S" (random t) (random)
+                                              (float-time) (emacs-pid)))
+                 0 32))))
+
+;; --- Adding and removing links -----------------------------------------------
+
+(defun cm/agent-link--unique-name (name)
+  "Return NAME, or NAME:2, NAME:3 and so on, the first no link has."
+  (let ((taken (mapcar #'cm/agent-link-name cm/agent-link--links))
+        (candidate name)
+        (n 1))
+    (while (member candidate taken)
+      (setq n (1+ n)
+            candidate (format "%s:%d" name n)))
+    candidate))
+
+(defun cm/agent-link--add (conn session-id block-id name)
+  "Return the link to block BLOCK-ID of session SESSION-ID on CONN.
+An existing link to that block on CONN's server is returned as it is,
+with CONN as its connection.  Otherwise a new `pending' link with a
+fresh token is made, named NAME or, when another link has that name,
+NAME:2, NAME:3 and so on, and `cm/agent-link-changed-hook' runs."
+  (let* ((host (cm/agent-link--conn-host conn))
+         (link (seq-find (lambda (link)
+                           (and (equal (cm/agent-link-block-id link) block-id)
+                                (or (eq (cm/agent-link-conn link) conn)
+                                    (equal (cm/agent-link-host link) host))))
+                         cm/agent-link--links)))
+    (if link
+        (setf (cm/agent-link-conn link) conn)
+      (setq link (cm/agent-link--make
+                  :id (cl-incf cm/agent-link--last-id)
+                  :token (cm/agent-link--new-token)
+                  :conn conn :host host
+                  :session-id session-id :block-id block-id
+                  :name (cm/agent-link--unique-name name)
+                  :state 'pending :since (float-time) :failures 0))
+      (push link cm/agent-link--links)
+      (cm/agent-link--changed))
+    link))
+
+(defun cm/agent-link--remove (link)
+  "Drop LINK and remember its token as closed.
+Clear `cm/agent-link--current' when it is LINK, and run
+`cm/agent-link-changed-hook'."
+  (setq cm/agent-link--links (delq link cm/agent-link--links))
+  (puthash (cm/agent-link-token link) t cm/agent-link--closed-tokens)
+  (when (eq cm/agent-link--current link)
+    (setq cm/agent-link--current nil))
+  (cm/agent-link--changed))
+
+(defun cm/agent-link--mark-ok (link)
+  "Mark LINK `ok' when it is `pending', `retrying' or `broken'.
+Reset its failures and reason and run `cm/agent-link-changed-hook'.  An
+`idle' link stays idle: that state describes the agent's program, not
+the link."
+  (when (memq (cm/agent-link-state link) '(pending retrying broken))
+    (setf (cm/agent-link-state link) 'ok
+          (cm/agent-link-since link) (float-time)
+          (cm/agent-link-failures link) 0
+          (cm/agent-link-reason link) nil)
+    (cm/agent-link--changed)))
+
+;; --- Actions -----------------------------------------------------------------
+
+(defvar cm/agent-link--actions nil
+  "The actions linked agents can call, in the order they were defined.
+Each is a plist (:name NAME :title TITLE :description DESCRIPTION :args
+SCHEMA :function FUNCTION), NAME being the full name such as
+\"emacs.link.ping\".")
+
+(define-error 'cm/agent-link-error "Agent link error")
+
+(defun cm/agent-link-error (code format &rest args)
+  "Signal an application error with CODE and a message made from FORMAT.
+ARGS are the arguments of FORMAT.  A call of a linked agent's action
+answers it as the result ((error (code . CODE) (message . MESSAGE)))."
+  (signal 'cm/agent-link-error (list code (apply #'format format args))))
+
+(defun cm/agent-link--error-result (code message)
+  "Return the error result with CODE and MESSAGE."
+  `((error . ((code . ,code) (message . ,message)))))
+
+(defun cm/agent-link-define-action (name title description properties required
+                                         function)
+  "Define the action emacs.NAME that linked agents can call.
+TITLE and DESCRIPTION say what it does.  PROPERTIES is the JSON Schema
+`properties' alist of its arguments, without `token', which every action
+takes, and REQUIRED is a list of the names of the required ones.
+FUNCTION is called with the link and the arguments, an alist with symbol
+keys, and returns the result, an alist `json-serialize' encodes; a
+`staged' argument reaches it as `text'.  A new definition of NAME
+replaces the old one.  `cm/agent-link-install' declares the actions.
+Return the full name, \"emacs.NAME\"."
+  (let* ((full (concat "emacs." name))
+         (action
+          (list :name full :title title :description description
+                :args `((type . "object")
+                        (properties . ,(append properties
+                                               '((token . ((type . "string"))))))
+                        (required . ,(vconcat
+                                      '("token")
+                                      (mapcar (lambda (prop)
+                                                (if (symbolp prop)
+                                                    (symbol-name prop)
+                                                  prop))
+                                              required))))
+                :function function)))
+    (setq cm/agent-link--actions
+          (if (seq-find (lambda (old) (equal (plist-get old :name) full))
+                        cm/agent-link--actions)
+              (mapcar (lambda (old)
+                        (if (equal (plist-get old :name) full) action old))
+                      cm/agent-link--actions)
+            (append cm/agent-link--actions (list action))))
+    full))
+
+(defun cm/agent-link--rexel-spec (action)
+  "Return the `rexel-client-actions' entry for ACTION of the registry."
+  (let ((name (plist-get action :name)))
+    (list :name name
+          :title (plist-get action :title)
+          :description (plist-get action :description)
+          :args (plist-get action :args)
+          :function (lambda (args call)
+                      (cm/agent-link--dispatch name args call)))))
+
+(defun cm/agent-link-install ()
+  "Offer this Emacs's label and the linked agents' actions on Rex.
+Set `rexel-client-label' to `cm/agent-link-label', replace the entries
+of `rexel-client-actions' whose names begin with \"emacs.\" with the
+defined actions, and declare them on the open connections.  Return
+non-nil, or do nothing and return nil when rexel lacks client actions."
+  (when (cm/agent-link-available-p)
+    (setq rexel-client-label #'cm/agent-link-label
+          rexel-client-actions
+          (append (seq-remove (lambda (spec)
+                                (string-prefix-p "emacs."
+                                                 (plist-get spec :name)))
+                              rexel-client-actions)
+                  (mapcar #'cm/agent-link--rexel-spec cm/agent-link--actions)))
+    (rexel-client-actions-update)
+    t))
+
+;; --- Page and stage stores ---------------------------------------------------
+
+(defconst cm/agent-link--page-threshold 131072
+  "Most bytes of result JSON answered whole; a larger result is paged.")
+
+(defconst cm/agent-link--page-bytes 98304
+  "Bytes of result JSON in one page, before base64.")
+
+(defconst cm/agent-link--store-seconds 300
+  "Seconds a page or stage entry is kept after it was last written.")
+
+(defvar cm/agent-link--pages (make-hash-table :test #'equal)
+  "Paged results by ID, each (TIME . JSON), JSON being UTF-8 bytes.")
+
+(defvar cm/agent-link--stages (make-hash-table :test #'equal)
+  "Staged texts by the agent's ID, each (TIME . PIECES).
+PIECES is an alist from piece index to the piece's bytes.")
+
+(defun cm/agent-link--sweep (table)
+  "Remove the entries of TABLE written more than the store lifetime ago.
+Return TABLE."
+  (let ((limit (- (float-time) cm/agent-link--store-seconds)))
+    (maphash (lambda (key entry)
+               (when (< (car entry) limit)
+                 (remhash key table)))
+             table))
+  table)
+
+(defun cm/agent-link--arg (args key predicate what)
+  "Return the argument KEY of ARGS when it satisfies PREDICATE.
+Otherwise signal `bad_args', saying the argument must be WHAT."
+  (let ((value (alist-get key args)))
+    (unless (funcall predicate value)
+      (cm/agent-link-error "bad_args" "Argument %s must be %s" key what))
+    value))
+
+(defun cm/agent-link--page-out (json)
+  "Keep JSON, UTF-8 bytes, under a new page ID and return the paged result."
+  (let ((id (substring (cm/agent-link--new-token) 0 16)))
+    (puthash id (cons (float-time) json)
+             (cm/agent-link--sweep cm/agent-link--pages))
+    `((paged . ((id . ,id)
+                (pages . ,(cm/agent-link--page-count json))
+                (bytes . ,(length json)))))))
+
+(defun cm/agent-link--page-count (json)
+  "Return how many pages JSON, UTF-8 bytes, takes."
+  (/ (+ (length json) cm/agent-link--page-bytes -1) cm/agent-link--page-bytes))
+
+(defun cm/agent-link--page (_link args)
+  "Return page `index' of the paged result `id' in ARGS, base64 encoded."
+  (let* ((id (cm/agent-link--arg args 'id #'stringp "a string"))
+         (index (cm/agent-link--arg args 'index #'natnump "a natural number"))
+         (json (or (cdr (gethash id (cm/agent-link--sweep cm/agent-link--pages)))
+                   (cm/agent-link-error "unknown_page" "No paged result %s" id)))
+         (pages (cm/agent-link--page-count json))
+         (start (* index cm/agent-link--page-bytes)))
+    (unless (< index pages)
+      (cm/agent-link-error "bad_args" "Result %s has pages 0 to %d" id
+                           (1- pages)))
+    `((data . ,(base64-encode-string
+                (substring json start
+                           (min (length json)
+                                (+ start cm/agent-link--page-bytes)))
+                t))
+      (index . ,index)
+      (pages . ,pages))))
+
+(defun cm/agent-link--stage (_link args)
+  "Keep the base64 `data' of ARGS as piece `index' of the staged text `id'.
+Return the bytes staged under that ID so far."
+  (let* ((id (cm/agent-link--arg args 'id #'stringp "a string"))
+         (index (cm/agent-link--arg args 'index #'natnump "a natural number"))
+         (data (cm/agent-link--arg args 'data #'stringp "a base64 string"))
+         (bytes (condition-case nil
+                    (base64-decode-string data)
+                  (error (cm/agent-link-error "bad_args"
+                                              "Argument data is not base64"))))
+         (table (cm/agent-link--sweep cm/agent-link--stages))
+         (pieces (cons (cons index bytes)
+                       (assq-delete-all index (cdr (gethash id table))))))
+    (puthash id (cons (float-time) pieces) table)
+    `((staged . ,(apply #'+ (mapcar (lambda (piece) (length (cdr piece)))
+                                    pieces))))))
+
+(defun cm/agent-link--unstage (args)
+  "Return ARGS with a `staged' ID replaced by the `text' staged under it.
+ARGS without `staged' are returned as they are."
+  (if-let* ((id (alist-get 'staged args)))
+      (let* ((pieces (or (and (stringp id)
+                              (cdr (gethash id (cm/agent-link--sweep
+                                                cm/agent-link--stages))))
+                         (cm/agent-link-error "unknown_stage"
+                                              "No staged text %s" id)))
+             (sorted (sort pieces :key #'car)))
+        (dotimes (i (length sorted))
+          (unless (= (car (nth i sorted)) i)
+            (cm/agent-link-error "bad_args" "Staged text %s lacks piece %d"
+                                 id i)))
+        (cons (cons 'text (decode-coding-string
+                           (apply #'concat (mapcar #'cdr sorted)) 'utf-8))
+              (seq-remove (lambda (arg) (memq (car-safe arg) '(staged text)))
+                          args)))
+    args))
+
+;; --- Dispatch ----------------------------------------------------------------
+
+(defun cm/agent-link--find (token)
+  "Return the link whose token is TOKEN, or nil."
+  (and (stringp token)
+       (seq-find (lambda (link) (equal (cm/agent-link-token link) token))
+                 cm/agent-link--links)))
+
+(defun cm/agent-link--json (result)
+  "Return RESULT encoded as JSON, in UTF-8 bytes.
+Signal `bad_result' when `json-serialize' cannot encode it."
+  (let ((json (condition-case err
+                  (json-serialize result)
+                (error (cm/agent-link-error
+                        "bad_result" "The result is no JSON value: %s"
+                        (error-message-string err))))))
+    (if (multibyte-string-p json)
+        (encode-coding-string json 'utf-8 t)
+      json)))
+
+(defun cm/agent-link--dispatch (name args call)
+  "Run the action NAME for the agent whose call has ARGS and CALL.
+ARGS are the call's arguments and CALL its details, as rexel passes
+them.  Check that ARGS' `token' names a link and that CALL's `block_id',
+when given, is that link's block; replace a `staged' argument by the
+`text' staged under it; then call the action's function with the link
+and ARGS.  Return its result, or, when its JSON takes more than
+`cm/agent-link--page-threshold' bytes, a `paged' result the `page'
+action fetches.  A successful call marks the link `ok' (see
+`cm/agent-link--mark-ok').  Every failure is an error result: the codes
+`no_link', `link_closed', `wrong_block', `unsupported', `bad_result',
+`failed' for a plain error, or those of `cm/agent-link-error'."
+  (condition-case err
+      (let* ((token (alist-get 'token args))
+             (link (cm/agent-link--find token))
+             (block-id (alist-get 'block_id call))
+             (action (seq-find (lambda (action)
+                                 (equal (plist-get action :name) name))
+                               cm/agent-link--actions)))
+        (cond
+         ((and (not link) (stringp token)
+               (gethash token cm/agent-link--closed-tokens))
+          (cm/agent-link-error "link_closed" "The link was closed"))
+         ((not link)
+          (cm/agent-link-error "no_link" "No link has this token"))
+         ((and block-id (not (equal block-id (cm/agent-link-block-id link))))
+          (cm/agent-link-error "wrong_block" "The link belongs to block %s"
+                               (cm/agent-link-block-id link)))
+         ((not action)
+          (cm/agent-link-error "unsupported" "No action %s" name)))
+        (let* ((result (funcall (plist-get action :function)
+                                link (cm/agent-link--unstage args)))
+               (json (cm/agent-link--json result)))
+          (prog1 (if (and (> (length json) cm/agent-link--page-threshold)
+                          (not (equal name "emacs.page")))
+                     (cm/agent-link--page-out json)
+                   result)
+            (when (memq link cm/agent-link--links)
+              (cm/agent-link--mark-ok link)))))
+    (cm/agent-link-error
+     (cm/agent-link--error-result (nth 1 err) (nth 2 err)))
+    (error
+     (cm/agent-link--error-result "failed" (error-message-string err)))))
+
+;; --- Link actions ------------------------------------------------------------
+
+(defun cm/agent-link--project-root ()
+  "Return the root of the project Emacs started in, or `:null'."
+  (or (when-let* ((proj (project-current
+                         nil (or command-line-default-directory
+                                 default-directory))))
+        (expand-file-name (project-root proj)))
+      :null))
+
+(defun cm/agent-link--accept (link _args)
+  "Confirm LINK and describe this Emacs to its agent."
+  (cm/agent-link--mark-ok link)
+  `((emacs . ,(cm/agent-link-label))
+    (host . ,(system-name))
+    (project_root . ,(cm/agent-link--project-root))
+    (actions . ,(vconcat (mapcar (lambda (action) (plist-get action :name))
+                                 cm/agent-link--actions)))))
+
+(defun cm/agent-link--close (link _args)
+  "Close LINK at its agent's request and say so in the echo area."
+  (cm/agent-link--remove link)
+  (message "The agent of %s closed its link" (cm/agent-link-name link))
+  '((closed . t)))
+
+(defun cm/agent-link--ping (link _args)
+  "Answer that LINK works, with its state."
+  (cm/agent-link--mark-ok link)
+  `((ok . t) (state . ,(symbol-name (cm/agent-link-state link)))))
+
+(cm/agent-link-define-action
+ "link.accept" "Accept a link"
+ "Confirm the link the token names.  Answers this Emacs's label (emacs), its \
+host, its project root and the names of its actions."
+ nil nil #'cm/agent-link--accept)
+
+(cm/agent-link-define-action
+ "link.close" "Close a link"
+ "Close the link the token names; later calls with the token answer link_closed."
+ nil nil #'cm/agent-link--close)
+
+(cm/agent-link-define-action
+ "link.ping" "Check a link"
+ "Answer ok and the link's state as this Emacs sees it."
+ nil nil #'cm/agent-link--ping)
+
+(cm/agent-link-define-action
+ "page" "Fetch a page"
+ "Return page index (from 0) of the paged result id, as base64 of UTF-8 JSON, \
+with the number of pages.  A result too large for one reply answers \
+{\"paged\": {\"id\", \"pages\", \"bytes\"}} instead; paged results expire after \
+5 minutes."
+ '((id . ((type . "string")))
+   (index . ((type . "integer") (minimum . 0))))
+ '("id" "index") #'cm/agent-link--page)
+
+(cm/agent-link-define-action
+ "stage" "Stage text"
+ "Keep data, base64 of UTF-8 text, as piece index (from 0) of the text staged \
+under id, and answer the bytes staged so far.  An action called with staged=id \
+receives the pieces joined as its text argument.  Staged texts expire after \
+5 minutes."
+ '((id . ((type . "string")))
+   (index . ((type . "integer") (minimum . 0)))
+   (data . ((type . "string"))))
+ '("id" "index" "data") #'cm/agent-link--stage)
+
+(provide 'cm-agent-link)
+;;; cm-agent-link.el ends here

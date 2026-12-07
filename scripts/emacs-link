@@ -146,7 +146,9 @@ do_call() {
     local label="$1" action="$2" argsfile="$3" out errf rc=0 now since
     newtmp; out="$NEWTMP"; newtmp; errf="$NEWTMP"
     "$REX" -C "$label" -b "$BLOCK" do "emacs.$action" --args "@$argsfile" --json > "$out" 2> "$errf" || rc=$?
+    FAIL_KIND=""; FAIL_MSG=$(head -n1 "$errf")
     if [[ $rc -eq 3 ]]; then
+        FAIL_KIND=unreachable
         echo "emacs-link: Emacs $label is unreachable ($(head -c 300 "$errf" | tr '\n' ' '))" >&2
         if [[ -f $(record_path "$label") ]]; then
             now=$(date +%s); since=$(jq -r '.unreachable_since // empty' "$(record_path "$label")")
@@ -159,11 +161,14 @@ do_call() {
         fi
         return 2
     elif [[ $rc -ne 0 ]]; then
+        FAIL_KIND=rex
         echo "emacs-link: rex failed (exit $rc) calling emacs.$action on $label: $(head -c 600 "$errf" | tr '\n' ' ')" >&2
         return 2
     fi
     newtmp; RESULT="$NEWTMP"
+    FAIL_MSG="unparseable output: $(head -c 200 "$out" | head -n1)"
     if ! jq 'if type=="object" and has("performed_by") then .result else . end' "$out" > "$RESULT" 2>/dev/null; then
+        FAIL_KIND=rex
         echo "emacs-link: rex returned unparseable output for emacs.$action on $label: $(head -c 300 "$out" | tr '\n' ' ')" >&2
         return 2
     fi
@@ -328,7 +333,7 @@ cmd_call() {
 
 cmd_list() {
     need_block
-    local labels label a rc status any=0
+    local labels label a rc status bad=0
     mapfile -t labels < <(record_labels)
     if [[ ${#labels[@]} -eq 0 ]]; then
         echo "no Emacs is linked to block $BLOCK"
@@ -337,14 +342,20 @@ cmd_list() {
     for label in "${labels[@]}"; do
         newtmp; a="$NEWTMP"
         jq -n --arg t "$(rec_field "$label" token)" '{token:$t}' > "$a"
-        rc=0; do_call "$label" link.ping "$a" 2>"$TMPD/list.err" || rc=$?
+        rc=0; do_call "$label" link.ping "$a" 2>/dev/null || rc=$?
         case $rc in
-            0) status="ok ($(jq -r '.state // ""' "$RESULT"))" ;;
-            1) status="closed ($ERR_CODE)" ;;
-            *) status="unreachable"; [[ -f $(record_path "$label") ]] || status="unreachable (record dropped)" ;;
+            0) status="ok" ;;
+            1) case $ERR_CODE in
+                   no_link|link_closed) status="closed" ;;
+                   *) status="error $ERR_CODE: $ERR_MSG" ;;
+               esac ;;
+            *) if [[ $FAIL_KIND == unreachable ]]; then status="unreachable"
+               else status="rex error: $FAIL_MSG"; fi ;;
         esac
+        [[ $status == ok ]] || bad=1
         echo "$label  $status"
     done
+    return $bad
 }
 
 cmd_close() {
@@ -360,12 +371,12 @@ cmd_close() {
     jq -n --arg t "$(rec_field "$LABEL" token)" '{token:$t}' > "$a"
     do_call "$LABEL" link.close "$a" || rc=$?
     if [[ $rc -eq 2 ]]; then exit 2; fi
-    # An error such as link_closed means the link is gone from Emacs's side too.
-    rm -f "$(record_path "$LABEL")"
     if [[ $rc -eq 1 ]]; then
-        echo "emacs-link: Emacs reported $ERR_CODE: $ERR_MSG; record dropped" >&2
+        # do_call already dropped the record for no_link and link_closed.
+        echo "emacs-link: Emacs reported $ERR_CODE: $ERR_MSG" >&2
         exit 1
     fi
+    rm -f "$(record_path "$LABEL")"
     jq . "$RESULT"
 }
 

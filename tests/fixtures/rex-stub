@@ -5,7 +5,8 @@
 # $STUB_DIR/NAME.out         reply for the action after `do` (or the first
 #                            argument, e.g. `actions`); NAME.N.out wins for
 #                            the Nth call of that action
-# $STUB_DIR/NAME.exit        exit status (default 0)
+# $STUB_DIR/NAME.exit        exit status (default 0); NAME.N.exit and
+#                            NAME.N.stderr (stderr text) apply to the Nth call
 # $STUB_DIR/NAME.N.args      copy of the --args file of the Nth call
 set -u
 sep=$'\x1f'
@@ -35,7 +36,11 @@ n=$(wc -l < "$STUB_DIR/$name.count")
 out="$STUB_DIR/$name.$n.out"
 [[ -f $out ]] || out="$STUB_DIR/$name.out"
 [[ -f $out ]] && cat "$out"
-if [[ -f $STUB_DIR/$name.stderr ]]; then cat "$STUB_DIR/$name.stderr" >&2; fi
+err="$STUB_DIR/$name.$n.stderr"
+[[ -f $err ]] || err="$STUB_DIR/$name.stderr"
+[[ -f $err ]] && cat "$err" >&2
 code=0
-[[ -f $STUB_DIR/$name.exit ]] && code=$(cat "$STUB_DIR/$name.exit")
+ex="$STUB_DIR/$name.$n.exit"
+[[ -f $ex ]] || ex="$STUB_DIR/$name.exit"
+[[ -f $ex ]] && code=$(cat "$ex")
 exit "$code"

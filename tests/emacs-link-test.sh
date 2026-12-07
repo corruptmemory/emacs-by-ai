@@ -180,14 +180,67 @@ run call context
 check "wrapped and bare equal" $([[ $wrapped == "$OUT" && -n $OUT ]]; echo $?)
 done_
 
-# list
+# list: ok, closed
 setup; record emacs-1@h; record emacs-2@h
 echo '{"ok":true,"state":"ok"}' > "$STUB_DIR/emacs.link.ping.1.out"
 echo '{"error":{"code":"link_closed","message":"closed"}}' > "$STUB_DIR/emacs.link.ping.2.out"
 run list
-check "list exit" $((RC))
+check "list closed exit 1" $((RC == 1 ? 0 : 1))
 check "list names" $([[ $OUT == *emacs-1@h*ok* && $OUT == *emacs-2@h*closed* ]]; echo $?)
 check "list pruned closed" $([[ -f $RDIR/emacs-1@h.json && ! -f $RDIR/emacs-2@h.json ]]; echo $?)
+done_
+
+# list: ok, rex failure
+setup; record emacs-1@h; record emacs-2@h
+echo '{"ok":true,"state":"ok"}' > "$STUB_DIR/emacs.link.ping.1.out"
+echo 1 > "$STUB_DIR/emacs.link.ping.2.exit"
+echo 'Error: rexel does not offer "emacs.link.ping"' > "$STUB_DIR/emacs.link.ping.2.stderr"
+run list
+check "list rex failure exit 1" $((RC == 1 ? 0 : 1))
+check "list rex error text" $([[ $OUT == *"emacs-2@h  rex error: Error: rexel does not offer"* && $OUT == *"emacs-1@h  ok"* ]]; echo $?)
+check "list rex failure keeps record" $([[ -f $RDIR/emacs-2@h.json ]]; echo $?)
+done_
+
+# list: unreachable, and all ok
+setup; record emacs-1@h
+echo 3 > "$STUB_DIR/emacs.link.ping.exit"
+run list
+check "list unreachable" $([[ $RC -eq 1 && $OUT == *"emacs-1@h  unreachable" ]]; echo $?)
+rm "$STUB_DIR/emacs.link.ping.exit"
+echo '{"ok":true,"state":"ok"}' > "$STUB_DIR/emacs.link.ping.out"
+record emacs-2@h
+run list
+check "list all ok exit 0" $((RC))
+check "list all ok lines" $([[ $OUT == *"emacs-1@h  ok"* && $OUT == *"emacs-2@h  ok"* ]]; echo $?)
+done_
+
+# list: no links
+setup
+run list
+check "list none exit 0" $((RC))
+done_
+
+# close: other error keeps record
+setup; record emacs-1@h
+echo '{"error":{"code":"bad_args","message":"nope"}}' > "$STUB_DIR/emacs.link.close.out"
+run close
+check "close bad_args exit 1" $((RC == 1 ? 0 : 1))
+check "close bad_args keeps record" $([[ -f $RDIR/emacs-1@h.json ]]; echo $?)
+done_
+
+# close: link_closed deletes
+setup; record emacs-1@h
+echo '{"error":{"code":"link_closed","message":"gone"}}' > "$STUB_DIR/emacs.link.close.out"
+run close
+check "close link_closed exit 1" $((RC == 1 ? 0 : 1))
+check "close link_closed deletes" $([[ ! -f $RDIR/emacs-1@h.json ]]; echo $?)
+done_
+
+# close: unreachable keeps record
+setup; record emacs-1@h
+echo 3 > "$STUB_DIR/emacs.link.close.exit"
+run close
+check "close unreachable exit 2, record kept" $([[ $RC -eq 2 && -f $RDIR/emacs-1@h.json ]]; echo $?)
 done_
 
 # help

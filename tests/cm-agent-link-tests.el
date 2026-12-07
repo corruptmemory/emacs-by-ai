@@ -550,6 +550,16 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
         (setf (cm/agent-link-state b) 'broken)
         (should (eq (face) 'cm/agent-link-bad))))))
 
+(ert-deftest cm/agent-link-changed-redraws-mode-line ()
+  (cm/agent-link-test--with
+    (let (args)
+      (cl-letf (((symbol-function 'force-mode-line-update)
+                 (lambda (&rest a) (setq args (or a '(none))))))
+        (cm/agent-link--changed))
+      (should args)
+      (should-not (eq (car args) 'none))
+      (should (car args)))))
+
 (ert-deftest cm/agent-link-timer-lifecycle ()
   (cm/agent-link-test--with
     (should-not cm/agent-link--timer)

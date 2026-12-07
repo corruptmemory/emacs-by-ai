@@ -67,7 +67,9 @@ reported by `cm/agent-link--program-state', or nil."
   (float-time))
 
 (defun cm/agent-link--changed ()
-  "Run `cm/agent-link-changed-hook', showing its errors as messages."
+  "Redraw the mode lines, then run `cm/agent-link-changed-hook'.
+Errors of the hook are shown as messages."
+  (force-mode-line-update t)
   (with-demoted-errors "cm/agent-link: changed hook: %S"
     (run-hooks 'cm/agent-link-changed-hook)))
 

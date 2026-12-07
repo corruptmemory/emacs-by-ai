@@ -1247,15 +1247,6 @@ ARGS are CONN, BID and ACTION; a nil ACTION becomes `cm/rexel--here-action'."
   ;; machine.  Claude Code makes a pasted image path an [Image #N].
   (keymap-set rexel-prefix-map "y" #'yank-media))
 
-;; The agent link libraries load with rexel.  On a rexel without client
-;; actions `cm/agent-link-install' does nothing and the commands signal a
-;; user-error.
-(with-eval-after-load 'rexel
-  (when (featurep 'cm-agent-link)
-    (load (locate-user-emacs-file "cm-agent-actions") t)
-    (load (locate-user-emacs-file "cm-agent-link-ui") t)
-    (cm/agent-link-install)))
-
 ;;;; Desktop notifications from terminal programs.
 ;; ghostel tracks what a program reports about itself (Rex reports it for
 ;; the agents it recognizes, Claude Code and Codex among them).  When a
@@ -2816,7 +2807,7 @@ independently without cross-contamination."
 ;; Emacs and a coding agent in a Rex block, side by side.
 ;;
 ;;   C-c a l   link an agent's block to this Emacs
-;;   C-c a a   pick a linked agent and show its block
+;;   C-c a a   pick the current agent, the default of later pickers
 ;;   C-c a p   push the region or a prompt to a linked agent
 ;;   C-c a k   unlink an agent
 ;;   C-c a L   list the links and their health
@@ -2852,6 +2843,16 @@ independently without cross-contamination."
 (define-key cm/ai-map (kbd "p") #'cm/agent-push)
 (define-key cm/ai-map (kbd "k") #'cm/agent-unlink)
 (define-key cm/ai-map (kbd "L") #'cm/agent-links)
+
+;; The actions and the commands load with rexel, after `cm-agent-link'
+;; above, whichever of the two loads first.  On a rexel without client
+;; actions `cm/agent-link-install' does nothing and the commands signal a
+;; user-error.
+(with-eval-after-load 'rexel
+  (when (featurep 'cm-agent-link)
+    (load (locate-user-emacs-file "cm-agent-actions") t)
+    (load (locate-user-emacs-file "cm-agent-link-ui") t)
+    (cm/agent-link-install)))
 
 ;;;; Keybinding cheat sheet (high-frequency).
 ;; Search/navigation:

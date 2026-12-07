@@ -351,7 +351,7 @@ Verified in batch on 2026-11-28:
   "1 comment, 0 open".
 - rexel listed the same four sessions as `rex ls`.
 - A push into a throwaway session (`rexel-test`, killed afterwards)
-  ran `echo rexel-push-(math 6 \* 7)`, which printed `rexel-push-42`. The command was `cm/rexel-push`, now `cm/agent-push`.
+  ran `echo rexel-push-(math 6 \* 7)`, which printed `rexel-push-42`.
 
 Verified live on 2026-11-30 on the desktop (rexel 0.7.0), after the old
 advice was removed from the running Emacs:

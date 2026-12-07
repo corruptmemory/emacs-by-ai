@@ -156,7 +156,7 @@ A coding agent in a Rex terminal block links to this Emacs and reads or edits wh
 | Key | Action |
 |---|---|
 | `C-c a l` | Link an agent's Rex block to this Emacs |
-| `C-c a a` | Pick a linked agent and show its block |
+| `C-c a a` | Pick the current agent, the default of later pickers |
 | `C-c a p`, `C-c C-r p` | Push the region or a prompt to a linked agent |
 | `C-c a k` | Unlink an agent |
 | `C-c a L` | List the links and their health |

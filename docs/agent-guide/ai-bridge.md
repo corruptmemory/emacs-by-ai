@@ -128,6 +128,8 @@ An application error is a result `{"error": {"code": ..., "message": ...}}`;
 | `unknown_page`, `unknown_stage` | The page or stage expired or never existed |
 | `bad_result` | The result is no JSON value, or an edit package was unexpected |
 | `eval_error` | `eval` failed to read or run the form |
+| `failed` | Any other error inside an action, with its message |
+| `too_large` | rexel's reply guard refused a reply over 262144 bytes |
 
 ### Health and the Emacs keys
 
@@ -141,7 +143,7 @@ link `broken` ("unreachable").
 | `ok` | Reachable, agent program running |
 | `idle` | Reachable, the block runs no agent program |
 | `retrying` | A check failed; backing off |
-| `broken` | Gave up; still checked every 60 seconds |
+| `broken` | Unreachable: checked again every 60 seconds. Never accepted: not checked again, only the agent's `accept` revives it |
 
 The mode line shows `agent:NAME` (`@host` when remote) or `agents:N`, green
 when every link is `ok`, red when any is `broken`, otherwise yellow. Clicking
@@ -150,7 +152,7 @@ it opens the list.
 | Key | Command |
 |---|---|
 | `C-c a l` | `cm/agent-link`, link an agent's block |
-| `C-c a a` | `cm/consult-agents`, pick a linked agent and show its block |
+| `C-c a a` | `cm/consult-agents`, pick the current agent, the default of later pickers (push, unlink) |
 | `C-c a p`, `C-c C-r p` | `cm/agent-push`, send the region or a prompted text to the picked agent |
 | `C-c a k` | `cm/agent-unlink` |
 | `C-c a L` | `cm/agent-links`, the `*Agent Links*` list |

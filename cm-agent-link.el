@@ -145,11 +145,12 @@ cache."
 (defun cm/agent-link--redial (host)
   "Ask for a new connection to the server labelled HOST.
 This runs `cm/rexel-connect-hosts' when it is defined, and does nothing
-otherwise."
+otherwise.  Its messages go to *Messages* only, not the echo area."
   (ignore host)
   (when (fboundp 'cm/rexel-connect-hosts)
-    (with-demoted-errors "cm/agent-link: redial: %S"
-      (cm/rexel-connect-hosts))))
+    (let ((inhibit-message t))
+      (with-demoted-errors "cm/agent-link: redial: %S"
+        (cm/rexel-connect-hosts)))))
 
 (defun cm/agent-link-available-p ()
   "Return non-nil when rexel is loadable and offers client actions."
@@ -257,8 +258,11 @@ The last value also spaces the checks of a `broken' link.")
 (defconst cm/agent-link--pending-seconds 600
   "Seconds a link may stay `pending' before it is `broken'.")
 
-(defconst cm/agent-link--closed-code "not_found"
-  "Error code `block.method' gives for a block that is gone.")
+(defconst cm/agent-link--closed-codes '("not_found" "session_not_found")
+  "Error codes of a health check whose terminal is gone.
+`block.method' answers \"not_found\" for a block that no longer exists,
+and the session request answers \"session_not_found\" for a session
+that no longer exists, as after its last tab closed.")
 
 (defvar cm/agent-link--timer nil
   "The repeating timer that runs `cm/agent-link--tick', or nil.")
@@ -304,19 +308,23 @@ failure in a row."
             (+ (cm/agent-link--now) (nth (1- failures) cm/agent-link--backoff)))
       (cm/agent-link--changed))))
 
-(defun cm/agent-link--record-ok (link agent-running)
-  "Record that LINK's block answered a health check.
-The link becomes `ok' when AGENT-RUNNING is non-nil, else `idle' with
-reason \"no agent running\".  Failures are reset."
-  (cm/agent-link--mark-ok link)
-  (setf (cm/agent-link-failures link) 0
-        (cm/agent-link-next-check link) nil)
-  (let ((want (if agent-running 'ok 'idle)))
-    (unless (eq (cm/agent-link-state link) want)
+(defun cm/agent-link--record-ok (link program)
+  "Record that LINK's block answered a health check reporting PROGRAM.
+PROGRAM is the agent's program state, or nil when no agent runs.  The
+link becomes `ok' when PROGRAM is non-nil, else `idle' with reason \"no
+agent running\".  Failures are reset.  `cm/agent-link-changed-hook'
+runs once when the state or the program changed."
+  (let ((state (cm/agent-link-state link))
+        (old-program (cm/agent-link-program link))
+        (want (if program 'ok 'idle)))
+    (setf (cm/agent-link-failures link) 0
+          (cm/agent-link-next-check link) nil
+          (cm/agent-link-program link) program)
+    (unless (eq state want)
       (setf (cm/agent-link-state link) want
             (cm/agent-link-since link) (cm/agent-link--now)
-            (cm/agent-link-reason link)
-            (unless agent-running "no agent running"))
+            (cm/agent-link-reason link) (unless program "no agent running")))
+    (unless (and (eq state want) (equal program old-program))
       (cm/agent-link--changed))))
 
 (defun cm/agent-link--program-state (result)
@@ -343,15 +351,18 @@ Return nil when no record names an app."
 
 (defun cm/agent-link--check (link)
   "Check LINK's health asynchronously and record the outcome.
-With no ready connection to the link's server, count a failure and ask
-for a redial.  Otherwise ask Rex for the block's program status; a block
-that is gone breaks the link.  A check that has no answer within
+With no ready connection to the link's server, count a failure and,
+unless the link is already `broken', ask for a redial.  Otherwise ask
+Rex for the block's program status; a block or session that is gone
+breaks the link.  A check that has no answer within
 `cm/agent-link--check-timeout' seconds counts as one failure, and an
 answer after that is ignored."
   (let ((conn (cm/agent-link--conn-for-host (cm/agent-link-host link))))
     (if (not conn)
-        (progn (cm/agent-link--record-failure link "server unreachable")
-               (cm/agent-link--redial (cm/agent-link-host link)))
+        (let ((broken (eq (cm/agent-link-state link) 'broken)))
+          (cm/agent-link--record-failure link "server unreachable")
+          (unless broken
+            (cm/agent-link--redial (cm/agent-link-host link))))
       (setf (cm/agent-link-conn link) conn)
       (let ((done nil) (timer nil))
         (cl-labels
@@ -367,13 +378,12 @@ answer after that is ignored."
              (on-program (result err)
                (cond
                 (done)
-                ((equal (cm/agent-link--error-code err) cm/agent-link--closed-code)
+                ((member (cm/agent-link--error-code err) cm/agent-link--closed-codes)
                  (settle (lambda () (cm/agent-link--break link "terminal closed"))))
                 (err (fail (format "program_status: %s" (alist-get 'message err))))
                 (t (settle (lambda ()
-                             (let ((program (cm/agent-link--program-state result)))
-                               (setf (cm/agent-link-program link) program)
-                               (cm/agent-link--record-ok link (and program t)))))))))
+                             (cm/agent-link--record-ok
+                              link (cm/agent-link--program-state result))))))))
           (push link cm/agent-link--checking)
           (setq timer (run-at-time cm/agent-link--check-timeout nil
                                    (lambda () (fail "no answer"))))

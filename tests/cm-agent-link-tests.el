@@ -473,6 +473,70 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
         (should (eq (cm/agent-link-state other) 'retrying))
         (should (= (cm/agent-link-failures other) 1))))))
 
+(ert-deftest cm/agent-link-check-closed-codes ()
+  "A gone block and a gone session both read as a closed terminal."
+  (cm/agent-link-test--with
+    (dolist (code '("not_found" "session_not_found"))
+      (let ((link (cm/agent-link--add 'test-conn "s1" code code))
+            (redials 0))
+        (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                   (cm/agent-link-test--answers
+                    `(nil . ((code . ,code) (message . "gone")))))
+                  ((symbol-function 'cm/agent-link--redial)
+                   (lambda (_host) (cl-incf redials))))
+          (cm/agent-link--check link))
+        (should (eq (cm/agent-link-state link) 'broken))
+        (should (equal (cm/agent-link-reason link) "terminal closed"))
+        (should (= (cm/agent-link-failures link) 0))
+        (should (= redials 0))))))
+
+(ert-deftest cm/agent-link-check-broken-does-not-redial ()
+  "A broken link's check counts the failure but dials nothing."
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link))
+          (redials 0))
+      (setf (cm/agent-link-state link) 'broken
+            (cm/agent-link-reason link) "unreachable"
+            (cm/agent-link-failures link) 6)
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_host) nil))
+                ((symbol-function 'cm/agent-link--redial)
+                 (lambda (_host) (cl-incf redials))))
+        (cm/agent-link--check link))
+      (should (= redials 0))
+      (should (eq (cm/agent-link-state link) 'broken))
+      (should (= (- (cm/agent-link-next-check link) cm/agent-link-test--now) 60)))))
+
+(ert-deftest cm/agent-link-redial-is-quiet ()
+  "The redial runs `cm/rexel-connect-hosts' with messages kept out of the echo area."
+  (let (inhibited)
+    (cl-letf (((symbol-function 'cm/rexel-connect-hosts)
+               (lambda () (setq inhibited (list inhibit-message)))))
+      (cm/agent-link--redial "laptop"))
+    (should (equal inhibited '(t)))))
+
+(ert-deftest cm/agent-link-check-program-change-runs-hook ()
+  "A new program text runs the changed hook even when the state stays."
+  (cm/agent-link-test--with
+    (let ((link (cm/agent-link-test--link))
+          (runs 0))
+      (cl-flet ((check (records)
+                  (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                             (cm/agent-link-test--answers
+                              (cons `((records . ,records)) nil))))
+                    (cm/agent-link--check link))))
+        (check [((app . "claude-code") (state . "working"))])
+        (should (eq (cm/agent-link-state link) 'ok))
+        (add-hook 'cm/agent-link-changed-hook (lambda () (cl-incf runs)))
+        (check [((app . "claude-code") (state . "working"))])
+        (should (= runs 0))
+        (check [((app . "claude-code") (state . "blocked"))])
+        (should (eq (cm/agent-link-state link) 'ok))
+        (should (equal (cm/agent-link-program link) "claude-code: blocked"))
+        (should (= runs 1))
+        (check [])
+        (should (eq (cm/agent-link-state link) 'idle))
+        (should (= runs 2))))))
+
 (ert-deftest cm/agent-link-backoff ()
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link))

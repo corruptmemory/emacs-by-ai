@@ -436,6 +436,9 @@ handed a frame, so only act on windows whose buffer has `olivetti-mode'."
            pixel-scroll-precision-interpolate-mice t
            mouse-wheel-progressive-speed nil
            mouse-wheel-tilt-scroll t
+           ;; Emacs's default horizontal direction is the reverse of X11's
+           ;; and Wayland's; under the touchpad's natural scrolling only the
+           ;; flip moves the text with the fingers (docs/agent-guide/scrolling.md).
            mouse-wheel-flip-direction t
            mouse-wheel-scroll-amount '(1 ((shift) . hscroll))
            mouse-wheel-scroll-amount-horizontal 2))

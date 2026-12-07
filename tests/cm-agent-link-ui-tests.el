@@ -91,7 +91,7 @@
   (cm/agent-link-ui-test--with
     (let ((buf (generate-new-buffer " *block*")))
       (unwind-protect
-          (cl-letf (((symbol-function 'rexel-block-buffers) (lambda () (list buf)))
+          (cl-letf (((symbol-function 'cm/agent-link--block-buffers) (lambda () (list buf)))
                     ((symbol-function 'cm/agent-link--block-location)
                      (lambda (&optional _b) '(local "s1" "b9"))))
             (cm/agent-push "hello")
@@ -133,6 +133,46 @@
     (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () nil)))
       (let ((err (should-error (cm/agent-link) :type 'user-error)))
         (should (equal (cadr err) "rexel has no client actions; update rexel"))))))
+
+(ert-deftest cm/agent-link-ui-type-payload ()
+  (let ((link (cm/agent-link--make :host "box" :session-id "S" :block-id "B" :name "n"))
+        calls)
+    (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+              ((symbol-function 'cm/agent-link--request)
+               (lambda (&rest args) (push args calls))))
+      (cm/agent-link--type link "TEXT"))
+    (should (= 1 (length calls)))
+    (pcase-let ((`(,conn ,method ,payload ,_cb) (car calls)))
+      (should (eq conn 'conn))
+      (should (equal method "block.method"))
+      (should (equal payload
+                     '((session_id . "S") (block_id . "B") (method . "input")
+                       (args . ((parts . [((paste . "TEXT")) ((key . "enter"))])))))))))
+
+(ert-deftest cm/agent-link-ui-type-unreachable ()
+  (let ((link (cm/agent-link--make :host "box" :name "n")))
+    (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) nil))
+              ((symbol-function 'cm/agent-link--request)
+               (lambda (&rest _) (ert-fail "requested"))))
+      (should-error (cm/agent-link--type link "x") :type 'user-error))))
+
+(ert-deftest cm/agent-link-ui-type-error-callback ()
+  (let ((link (cm/agent-link--make :name "n")) cb shown)
+    (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+              ((symbol-function 'cm/agent-link--request)
+               (lambda (_c _m _p callback) (setq cb callback)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
+      (cm/agent-link--type link "x")
+      (funcall cb nil '((message . "boom"))))
+    (should (string-match-p "boom" shown))))
+
+(ert-deftest cm/agent-link-ui-push-unavailable-before-prompt ()
+  (cm/agent-link-ui-test--with
+    (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () nil))
+              ((symbol-function 'read-string)
+               (lambda (&rest _) (ert-fail "prompted"))))
+      (should-error (call-interactively #'cm/agent-push) :type 'user-error))))
 
 (provide 'cm-agent-link-ui-tests)
 ;;; cm-agent-link-ui-tests.el ends here

@@ -29,6 +29,8 @@
 (declare-function cm/rexel-connect-hosts "init")
 (declare-function cm/agent-links "cm-agent-link-ui")
 (declare-function rexel-block-buffer "rexel")
+(declare-function rexel-block-buffers "rexel")
+(declare-function rexel-session-label "rexel")
 (declare-function rexel-show-block "rexel")
 (defvar rexel-client-label)
 (defvar rexel-client-actions)
@@ -98,6 +100,15 @@ CALLBACK receives the result and the error object, one of them nil."
   "Return (CONN SESSION-ID BLOCK-ID) for the Rex block BUFFER shows, or nil.
 BUFFER defaults to the current buffer."
   (and (fboundp 'rexel-block-location) (rexel-block-location buffer)))
+
+(defun cm/agent-link--block-buffers ()
+  "Return the attached rexel block buffers, most recently selected first."
+  (and (fboundp 'rexel-block-buffers) (rexel-block-buffers)))
+
+(defun cm/agent-link--session-label (buffer)
+  "Return the Rex session label of BUFFER's block, or nil."
+  (and (fboundp 'rexel-session-label)
+       (with-current-buffer buffer (rexel-session-label))))
 
 (defun cm/agent-link--block-buffer (link)
   "Return the live rexel buffer that shows LINK's block, or nil."

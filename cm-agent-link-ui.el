@@ -14,8 +14,6 @@
 (require 'tabulated-list)
 (require 'cm-agent-link)
 
-(declare-function rexel-block-buffers "rexel")
-(declare-function rexel-session-label "rexel")
 (defvar ghostel-program-status)
 
 ;; --- Connect line and typing -------------------------------------------------
@@ -53,16 +51,16 @@ Rex reports afterwards is shown as a message."
   "Return non-nil when BUFFER reports a running agent program."
   (with-current-buffer buffer (bound-and-true-p ghostel-program-status)))
 
-(defun cm/agent-link--block-buffers ()
+(defun cm/agent-link--agent-first-buffers ()
   "Return the attached rexel block buffers, buffers with an agent first."
-  (let ((buffers (and (fboundp 'rexel-block-buffers) (rexel-block-buffers))))
+  (let ((buffers (cm/agent-link--block-buffers)))
     (append (seq-filter #'cm/agent-link--agent-buffer-p buffers)
             (seq-remove #'cm/agent-link--agent-buffer-p buffers))))
 
 (defun cm/agent-link--pick-block-buffer (prompt)
   "Return a rexel block buffer: the only one, else one picked with PROMPT.
 Buffers with an agent come first.  Signal a `user-error' with none."
-  (let ((buffers (or (cm/agent-link--block-buffers)
+  (let ((buffers (or (cm/agent-link--agent-first-buffers)
                      (user-error "No Rex block is attached: C-x p t or M-x rexel-attach"))))
     (if (cdr buffers)
         (let ((names (mapcar #'buffer-name buffers)))
@@ -83,9 +81,7 @@ Buffers with an agent come first.  Signal a `user-error' with none."
 
 (defun cm/agent-link--buffer-name (buffer)
   "Return the name a link to the block of BUFFER should get."
-  (or (and (fboundp 'rexel-session-label)
-           (with-current-buffer buffer (rexel-session-label)))
-      (buffer-name buffer)))
+  (or (cm/agent-link--session-label buffer) (buffer-name buffer)))
 
 ;; --- Commands ----------------------------------------------------------------
 
@@ -188,7 +184,7 @@ Interactively, TEXT is the active region, else read from the minibuffer;
 in a review's overview the default asks the agent to answer the review.
 Pasting into a block whose agent is not running asks first."
   (interactive
-   (list (if (use-region-p)
+   (list (if (progn (cm/agent-link--ensure-available) (use-region-p))
              (buffer-substring-no-properties (region-beginning) (region-end))
            (let ((default (cm/agent-push--default)))
              (read-string (if default "Push to agent (RET for the review): " "Push to agent: ")

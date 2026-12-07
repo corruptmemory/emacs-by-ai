@@ -36,7 +36,7 @@
     (let ((link (cm/agent-link--make :token "abc")))
       (cl-letf (((symbol-function 'cm/agent-link-label) (lambda () "emacs-1@h")))
         (should (equal (cm/agent-link--connect-line link)
-                       "emacs-link accept --emacs emacs-1@h --token abc  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`."))))))
+                       "emacs-link accept --emacs 'emacs-1@h' --token 'abc'  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`."))))))
 
 (ert-deftest cm/agent-link-ui-link-sends-line ()
   (cm/agent-link-ui-test--with
@@ -83,22 +83,59 @@
       (should (equal (list (cons idle "hi")) cm/agent-link-ui-test--typed)))
     (setq cm/agent-link--links nil cm/agent-link-ui-test--typed nil)
     (let ((ok (cm/agent-link-ui-test--link 'local "b2" "two" 'ok)))
+      (setf (cm/agent-link-program ok) "claude-code: idle")
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "asked"))))
         (cm/agent-push "yo"))
       (should (equal (list (cons ok "yo")) cm/agent-link-ui-test--typed)))))
 
+(ert-deftest cm/agent-link-ui-push-asks-unless-agent-known ()
+  "Push asks for every link but an `ok' one whose program is known."
+  (cm/agent-link-ui-test--with
+    (dolist (state '(pending ok retrying broken))
+      (setq cm/agent-link--links nil cm/agent-link-ui-test--typed nil)
+      (cm/agent-link-ui-test--link 'local "b1" "one" state)
+      (let ((asked 0))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (cl-incf asked) nil)))
+          (should-error (cm/agent-push "hi") :type 'user-error))
+        (should (= asked 1))
+        (should-not cm/agent-link-ui-test--typed)))))
+
+(ert-deftest cm/agent-link-ui-push-too-large ()
+  "Push refuses text over 262144 bytes of UTF-8 before asking anything."
+  (cm/agent-link-ui-test--with
+    (let ((link (cm/agent-link-ui-test--link 'local "b1" "one" 'ok)))
+      (setf (cm/agent-link-program link) "claude-code: idle")
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "asked")))
+                ((symbol-function 'completing-read)
+                 (lambda (&rest _) (ert-fail "prompted"))))
+        ;; 131073 two-byte characters: under the limit in characters, over in bytes.
+        (should-error (cm/agent-push (make-string 131073 ?é)) :type 'user-error)
+        (should-not cm/agent-link-ui-test--typed)
+        (cm/agent-push (make-string 262144 ?a))
+        (should (= 1 (length cm/agent-link-ui-test--typed)))))))
+
 (ert-deftest cm/agent-link-ui-push-fallback ()
   (cm/agent-link-ui-test--with
-    (let ((buf (generate-new-buffer " *block*")))
+    (let ((buf (generate-new-buffer " *block*"))
+          (asked 0))
       (unwind-protect
           (cl-letf (((symbol-function 'cm/agent-link--block-buffers) (lambda () (list buf)))
                     ((symbol-function 'cm/agent-link--block-location)
-                     (lambda (&optional _b) '(local "s1" "b9"))))
+                     (lambda (&optional _b) '(local "s1" "b9")))
+                    ((symbol-function 'y-or-n-p) (lambda (&rest _) (cl-incf asked) t)))
+            ;; No agent program reported in the block: ask first.
             (cm/agent-push "hello")
+            (should (= asked 1))
             (should (= 1 (length cm/agent-link-ui-test--typed)))
             (should (equal "hello" (cdar cm/agent-link-ui-test--typed)))
             (should (equal "b9" (cm/agent-link-block-id (caar cm/agent-link-ui-test--typed))))
-            (should-not cm/agent-link--links))
+            (should-not cm/agent-link--links)
+            ;; The block reports an agent program: no question.
+            (with-current-buffer buf
+              (setq-local ghostel-program-status '(("1" . ((app . "claude-code"))))))
+            (cm/agent-push "again")
+            (should (= asked 1))
+            (should (equal "again" (cdar cm/agent-link-ui-test--typed))))
         (kill-buffer buf)))))
 
 (ert-deftest cm/agent-link-ui-list-rows ()
@@ -134,39 +171,58 @@
       (let ((err (should-error (cm/agent-link) :type 'user-error)))
         (should (equal (cadr err) "rexel has no client actions; update rexel"))))))
 
+(defvar cm/agent-link-ui-test--timers nil
+  "Fake timers made by `run-at-time' during a test, each (SECONDS REPEAT FUNCTION).")
+
+(defmacro cm/agent-link-ui-test--with-timers (&rest body)
+  "Run BODY with `run-at-time' and `cancel-timer' kept in a fake timer list."
+  (declare (indent 0))
+  `(let ((cm/agent-link-ui-test--timers nil))
+     (cl-letf (((symbol-function 'run-at-time)
+                (lambda (secs repeat fn &rest _)
+                  (let ((timer (list secs repeat fn)))
+                    (push timer cm/agent-link-ui-test--timers)
+                    timer)))
+               ((symbol-function 'cancel-timer)
+                (lambda (timer)
+                  (setq cm/agent-link-ui-test--timers
+                        (delq timer cm/agent-link-ui-test--timers)))))
+       ,@body)))
+
 (defun cm/agent-link-ui-test--event (sid bid event)
   "Return the `block.event' payload for SID, BID and EVENT."
   `((session_id . ,sid) (block_id . ,bid) (event . ,event)))
 
 (ert-deftest cm/agent-link-ui-type-payload ()
-  (let ((link (cm/agent-link--make :host "box" :session-id "S" :block-id "B" :name "n"))
-        calls)
-    (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
-              ((symbol-function 'cm/agent-link--session-request)
-               (lambda (&rest args) (push args calls))))
-      (cm/agent-link--type link "TEXT")
-      ;; Only the paste is sent until its callback reports success.
-      (should (= 1 (length calls)))
-      (pcase-let ((`(,conn ,sid ,method ,payload ,cb) (car calls)))
-        (should (eq conn 'conn))
-        (should (equal sid "S"))
-        (should (equal method "block.event"))
-        (should (equal payload
-                       (cm/agent-link-ui-test--event
-                        "S" "B" '((type . "paste") (payload . ((text . "TEXT")))))))
-        (funcall cb nil nil))
-      (should (= 2 (length calls)))
-      (pcase-let ((`(,conn ,sid ,method ,payload ,_cb) (car calls)))
-        (should (eq conn 'conn))
-        (should (equal sid "S"))
-        (should (equal method "block.event"))
-        (should (equal payload
-                       (cm/agent-link-ui-test--event
-                        "S" "B"
-                        '((type . "key")
-                          (payload . ((key . "enter") (mods . "") (consumed_mods . "")
-                                      (text . "\r") (unshifted_codepoint . 13)
-                                      (composing . :false) (action . "press")))))))))))
+  (cm/agent-link-ui-test--with-timers
+    (let ((link (cm/agent-link--make :host "box" :session-id "S" :block-id "B" :name "n"))
+          calls)
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+                ((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest args) (push args calls))))
+        (cm/agent-link--type link "TEXT")
+        ;; Only the paste is sent until its callback reports success.
+        (should (= 1 (length calls)))
+        (pcase-let ((`(,conn ,sid ,method ,payload ,cb) (car calls)))
+          (should (eq conn 'conn))
+          (should (equal sid "S"))
+          (should (equal method "block.event"))
+          (should (equal payload
+                         (cm/agent-link-ui-test--event
+                          "S" "B" '((type . "paste") (payload . ((text . "TEXT")))))))
+          (funcall cb nil nil))
+        (should (= 2 (length calls)))
+        (pcase-let ((`(,conn ,sid ,method ,payload ,_cb) (car calls)))
+          (should (eq conn 'conn))
+          (should (equal sid "S"))
+          (should (equal method "block.event"))
+          (should (equal payload
+                         (cm/agent-link-ui-test--event
+                          "S" "B"
+                          '((type . "key")
+                            (payload . ((key . "enter") (mods . "") (consumed_mods . "")
+                                        (text . "\r") (unshifted_codepoint . 13)
+                                        (composing . :false) (action . "press"))))))))))))
 
 (ert-deftest cm/agent-link-ui-refresh-uses-session-adapter ()
   (cm/agent-link-ui-test--with
@@ -188,37 +244,95 @@
         (should (equal (alist-get 'method payload) "program_status"))))))
 
 (ert-deftest cm/agent-link-ui-type-unreachable ()
-  (let ((link (cm/agent-link--make :host "box" :name "n")))
-    (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) nil))
-              ((symbol-function 'cm/agent-link--session-request)
-               (lambda (&rest _) (ert-fail "requested"))))
-      (should-error (cm/agent-link--type link "x") :type 'user-error))))
+  (cm/agent-link-ui-test--with-timers
+    (let ((link (cm/agent-link--make :host "box" :name "n")))
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) nil))
+                ((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest _) (ert-fail "requested"))))
+        (should-error (cm/agent-link--type link "x") :type 'user-error)))))
 
 (ert-deftest cm/agent-link-ui-type-paste-error ()
-  (let ((link (cm/agent-link--make :name "n")) calls shown)
-    (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
-              ((symbol-function 'cm/agent-link--session-request)
-               (lambda (&rest args) (push args calls)))
-              ((symbol-function 'message)
-               (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
-      (cm/agent-link--type link "x")
-      (funcall (nth 4 (car calls)) nil '((message . "boom"))))
-    (should (= 1 (length calls)))
-    (should (equal shown "Agent n: typing failed: boom"))))
+  (cm/agent-link-ui-test--with-timers
+    (let ((link (cm/agent-link--make :name "n")) calls shown)
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+                ((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest args) (push args calls)))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
+        (cm/agent-link--type link "x")
+        (funcall (nth 4 (car calls)) nil '((message . "boom"))))
+      (should (= 1 (length calls)))
+      (should (equal shown "Agent n: typing failed: boom")))))
 
 (ert-deftest cm/agent-link-ui-type-enter-error ()
-  (let ((link (cm/agent-link--make :name "n")) calls shown)
-    (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
-              ((symbol-function 'cm/agent-link--session-request)
-               (lambda (&rest args) (push args calls)))
-              ((symbol-function 'message)
-               (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
-      (cm/agent-link--type link "x")
-      (funcall (nth 4 (car calls)) nil nil)
-      (should-not shown)
-      (funcall (nth 4 (car calls)) nil '((message . "bang"))))
-    (should (= 2 (length calls)))
-    (should (equal shown "Agent n: typing failed: bang"))))
+  (cm/agent-link-ui-test--with-timers
+    (let ((link (cm/agent-link--make :name "n")) calls shown)
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+                ((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest args) (push args calls)))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
+        (cm/agent-link--type link "x")
+        (funcall (nth 4 (car calls)) nil nil)
+        (should-not shown)
+        (funcall (nth 4 (car calls)) nil '((message . "bang"))))
+      (should (= 2 (length calls)))
+      (should (equal shown "Agent n: typing failed: bang")))))
+
+(ert-deftest cm/agent-link-ui-type-stall-reported ()
+  "Typing whose events are not both answered within 10 s says so."
+  (cm/agent-link-ui-test--with-timers
+    (let ((link (cm/agent-link--make :name "n")) calls shown)
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+                ((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest args) (push args calls)))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
+        (cm/agent-link--type link "x")
+        (should (= 1 (length cm/agent-link-ui-test--timers)))
+        (let ((timer (car cm/agent-link-ui-test--timers)))
+          (should (= (car timer) 10))
+          (should-not (nth 1 timer))
+          ;; The paste is answered, the Enter never is.
+          (funcall (nth 4 (car calls)) nil nil)
+          (should-not shown)
+          (funcall (nth 2 timer))))
+      (should (= 2 (length calls)))
+      (should (equal shown "Agent n: typing did not finish")))))
+
+(ert-deftest cm/agent-link-ui-type-stall-timer-cancelled ()
+  "The stall timer stops once both events are answered, or one fails."
+  (cm/agent-link-ui-test--with-timers
+    (let ((link (cm/agent-link--make :name "n")) calls)
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+                ((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest args) (push args calls)))
+                ((symbol-function 'message) #'ignore))
+        (cm/agent-link--type link "x")
+        (funcall (nth 4 (car calls)) nil nil)
+        (should cm/agent-link-ui-test--timers)
+        (funcall (nth 4 (car calls)) nil nil)
+        (should-not cm/agent-link-ui-test--timers)
+        (setq calls nil)
+        (cm/agent-link--type link "y")
+        (funcall (nth 4 (car calls)) nil '((message . "boom")))
+        (should-not cm/agent-link-ui-test--timers)
+        (setq calls nil)
+        (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                   (lambda (&rest _) (error "Connection lost"))))
+          (should-error (cm/agent-link--type link "z")))
+        (should-not cm/agent-link-ui-test--timers)))))
+
+(ert-deftest cm/agent-link-ui-type-too-large ()
+  "Typing refuses text over 262144 bytes of UTF-8 and sends nothing."
+  (cm/agent-link-ui-test--with-timers
+    (let ((link (cm/agent-link--make :name "n")))
+      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_h) 'conn))
+                ((symbol-function 'cm/agent-link--session-request)
+                 (lambda (&rest _) (ert-fail "requested"))))
+        (should-error (cm/agent-link--type link (make-string 262145 ?a))
+                      :type 'user-error)
+        (should-not cm/agent-link-ui-test--timers)))))
 
 (ert-deftest cm/agent-link-ui-push-unavailable-before-prompt ()
   (cm/agent-link-ui-test--with

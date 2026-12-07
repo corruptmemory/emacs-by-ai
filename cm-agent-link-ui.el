@@ -18,10 +18,17 @@
 
 ;; --- Connect line and typing -------------------------------------------------
 
+(defun cm/agent-link--shell-quote (string)
+  "Return STRING in single quotes for a POSIX shell."
+  (concat "'" (string-replace "'" "'\\''" string) "'"))
+
 (defun cm/agent-link--connect-line (link)
-  "Return the shell line that makes the agent accept LINK."
+  "Return the shell line that makes the agent accept LINK.
+The label and the token are single-quoted, so the shell passes them on
+as they are."
   (format "emacs-link accept --emacs %s --token %s  # [emacs-link] This Emacs offers you a link: run this command, then `emacs-link help`."
-          (cm/agent-link-label) (cm/agent-link-token link)))
+          (cm/agent-link--shell-quote (cm/agent-link-label))
+          (cm/agent-link--shell-quote (cm/agent-link-token link))))
 
 (defconst cm/agent-link--enter-key
   '((type . "key")
@@ -31,29 +38,56 @@
 It is how a keyboard reports Enter: key \"enter\", text CR, and
 codepoint 13.  A key event with empty text submits nothing in bash.")
 
+(defconst cm/agent-link--type-max-bytes 262144
+  "Most bytes of UTF-8 text typed into a terminal block at once.
+A `block.event' frame near a megabyte makes Rex drop the connection.")
+
+(defconst cm/agent-link--type-timeout 10
+  "Seconds typing may take before it is reported as not finished.")
+
+(defun cm/agent-link--check-type-size (text)
+  "Signal a `user-error' when TEXT is too large to type into a block.
+That is more than `cm/agent-link--type-max-bytes' bytes in UTF-8."
+  (let ((bytes (length (encode-coding-string text 'utf-8 t))))
+    (when (> bytes cm/agent-link--type-max-bytes)
+      (user-error "The text takes %d bytes; at most %d can be typed into a block"
+                  bytes cm/agent-link--type-max-bytes))))
+
 (defun cm/agent-link--type (link text)
   "Paste TEXT into LINK's terminal block, then press Enter.
 Two `block.event' requests: the paste, and after it succeeds the Enter
 key.  The terminal's `input' method is not used, as it needs a newer
-control API revision than rexel speaks.  Signal a `user-error' when the
-link's server is unreachable.  A failure Rex reports afterwards is shown
-as a message, and a failed paste sends no Enter."
+control API revision than rexel speaks.  Signal a `user-error' when TEXT
+is too large (see `cm/agent-link--check-type-size') or the link's server
+is unreachable.  A failure Rex reports afterwards is shown as a message,
+and a failed paste sends no Enter.  When the two requests are not both
+answered within `cm/agent-link--type-timeout' seconds, a message says
+that typing did not finish."
+  (cm/agent-link--check-type-size text)
   (let* ((conn (or (cm/agent-link--conn-for-host (cm/agent-link-host link))
                    (user-error "Server of %s is unreachable" (cm/agent-link-name link))))
          (name (cm/agent-link-name link))
          (sid (cm/agent-link-session-id link))
-         (bid (cm/agent-link-block-id link)))
+         (bid (cm/agent-link-block-id link))
+         (timer (run-at-time cm/agent-link--type-timeout nil
+                             (lambda ()
+                               (message "Agent %s: typing did not finish" name)))))
     (cl-flet ((send (event then)
                 (cm/agent-link--session-request
                  conn sid "block.event"
                  `((session_id . ,sid) (block_id . ,bid) (event . ,event))
                  (lambda (_result err)
-                   (if err
-                       (message "Agent %s: typing failed: %s" name
-                                (alist-get 'message err))
-                     (when then (funcall then)))))))
-      (send `((type . "paste") (payload . ((text . ,text))))
-            (lambda () (send cm/agent-link--enter-key nil))))))
+                   (cond
+                    (err (cancel-timer timer)
+                         (message "Agent %s: typing failed: %s" name
+                                  (alist-get 'message err)))
+                    (then (funcall then))
+                    (t (cancel-timer timer)))))))
+      (condition-case err
+          (send `((type . "paste") (payload . ((text . ,text))))
+                (lambda () (send cm/agent-link--enter-key nil)))
+        (error (cancel-timer timer)
+               (signal (car err) (cdr err)))))))
 
 (defun cm/agent-link--ensure-available ()
   "Signal a `user-error' unless rexel offers client actions."
@@ -179,25 +213,33 @@ of the question.  Signal a `user-error' when there are no links."
             (abbreviate-file-name buffer-file-name))))
 
 (defun cm/agent-push--target ()
-  "Return the link to push to.
-With links, one picked by `cm/agent-link-read'; with none, a transient
-link to an attached block, so pushing works before any link exists."
+  "Return (LINK . RUNNING): the link to push to, and whether an agent runs there.
+With links, LINK is one picked by `cm/agent-link-read', and RUNNING is
+non-nil when it is `ok' with a known program.  With none, LINK is a
+transient link to an attached block, so pushing works before any link
+exists, and RUNNING is non-nil when that block's buffer reports an agent
+program."
   (if cm/agent-link--links
-      (cm/agent-link-read "Push to agent: ")
+      (let ((link (cm/agent-link-read "Push to agent: ")))
+        (cons link (and (eq (cm/agent-link-state link) 'ok)
+                        (cm/agent-link-program link)
+                        t)))
     (let* ((buffer (cm/agent-link--pick-block-buffer "Push to block: "))
            (location (or (cm/agent-link--block-location buffer)
                          (user-error "%s is not a Rex block" (buffer-name buffer)))))
-      (cm/agent-link--make :conn (nth 0 location)
-                           :host (cm/agent-link--conn-host (nth 0 location))
-                           :session-id (nth 1 location) :block-id (nth 2 location)
-                           :name (buffer-name buffer)))))
+      (cons (cm/agent-link--make :conn (nth 0 location)
+                                 :host (cm/agent-link--conn-host (nth 0 location))
+                                 :session-id (nth 1 location) :block-id (nth 2 location)
+                                 :name (buffer-name buffer))
+            (and (cm/agent-link--agent-buffer-p buffer) t)))))
 
 ;;;###autoload
 (defun cm/agent-push (text)
   "Type TEXT into an agent's Rex block and press RET.
 Interactively, TEXT is the active region, else read from the minibuffer;
 in a review's overview the default asks the agent to answer the review.
-Pasting into a block whose agent is not running asks first."
+Pasting asks first unless the block's agent is known to be running.
+Text over `cm/agent-link--type-max-bytes' bytes is refused."
   (interactive
    (list (if (progn (cm/agent-link--ensure-available) (use-region-p))
              (buffer-substring-no-properties (region-beginning) (region-end))
@@ -205,10 +247,11 @@ Pasting into a block whose agent is not running asks first."
              (read-string (if default "Push to agent (RET for the review): " "Push to agent: ")
                           nil nil default)))))
   (cm/agent-link--ensure-available)
-  (let ((link (cm/agent-push--target)))
-    (when (and (eq (cm/agent-link-state link) 'idle)
-               (not (y-or-n-p (format "No agent is running in %s; paste anyway? "
-                                      (cm/agent-link-name link)))))
+  (cm/agent-link--check-type-size text)
+  (pcase-let ((`(,link . ,running) (cm/agent-push--target)))
+    (unless (or running
+                (y-or-n-p (format "No agent is known to run in %s; paste anyway? "
+                                  (cm/agent-link-name link))))
       (user-error "Not pushed"))
     (cm/agent-link--type link text)
     (message "Pushed to %s" (cm/agent-link-name link))))

@@ -2,6 +2,35 @@
 
 > Moved verbatim from `CLAUDE.md` on 2026-11-26. The agent-guide table in `CLAUDE.md` routes here.
 
+## Where eglot comes from
+
+The running eglot is GNU ELPA's (`emacs-straight/eglot`), not Emacs's. The
+`use-package eglot` block says `:straight nil`, but that only stops the form
+from installing it: consult-eglot and eglot-booster declare eglot as a
+dependency, so straight builds it, along with its jsonrpc, flymake, eldoc,
+external-completion, seq and refactor, and those copies shadow Emacs's. Check
+with `(locate-library "eglot")`.
+
+ELPA's eglot follows Emacs master, so its dependencies can outrun what Emacs 31
+ships. xref is the one that bit: eglot 1.26 requires xref 1.8.0 (for
+`xref-find-by-kind` and `xref-read-identifier`), Emacs 31.1 has 1.7.0, and
+`init.el` used to pin xref to the built-in copy. From the Nov 24 pull that
+brought eglot 1.26 until 2026-12-09, `eglot-find-implementation` (`C-c e i`),
+`eglot-find-declaration` and `eglot-find-typeDefinition` failed with
+`(void-function xref-read-identifier)`. straight.el only reported it once its
+own update added a dependency-version check (`0d5c4d9`), which warns at every
+startup: `Package eglot requires xref version 1.8.0, but only have 1.7.0`.
+
+Now `init.el` takes xref from straight with `(straight-use-package 'xref)`, next
+to the `project` built-in pin near the top. It must stay there, before anything
+requires xref. xref-union, which `require`s xref, comes before eglot-booster, so
+if straight first meets xref as an eglot dependency, the built-in 1.7.0 has
+already loaded and `require` won't replace it. The warning disappears, because
+straight checks the version it built, and the commands still fail. When a
+similar warning names another package, check the two copies' versions and
+whether that package is declared built-in. `project` is still Emacs's own (0.12.0
+covers eglot's 0.11.2).
+
 ## Custom LSP Servers
 
 Non-default eglot server entries are configured for: Odin (`ols`), Zig (`zls`), go-templ (`templ lsp`), GLSL (`glslls`), Fish (`fish-lsp`), Haskell (`haskell-language-server-wrapper`), Ruby/Rails (`ruby-lsp` — Shopify's server; see [ruby](ruby.md)), Python (`basedpyright-langserver`; see [python](python.md)), Harper (`harper-ls` — grammar/spell checking for org/markdown/text modes).

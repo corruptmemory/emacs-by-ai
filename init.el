@@ -32,9 +32,12 @@
   (load bootstrap-file nil 'nomessage))
 
 ;;;; use-package integration.
-;; Force core libraries to use Emacs built-ins, avoiding straight duplicates.
+;; `project' is Emacs's own.  xref comes from GNU ELPA: the eglot straight
+;; builds (see the eglot block) needs xref 1.8.0's `xref-find-by-kind', newer
+;; than Emacs 31's 1.7.0.  Declaring it here, before anything requires xref,
+;; keeps the built-in copy from loading first.
 (straight-use-package '(project :type built-in))
-(straight-use-package '(xref :type built-in))
+(straight-use-package 'xref)
 (straight-use-package 'use-package)
 (setq straight-use-package-by-default t)
 
@@ -1735,6 +1738,9 @@ That build carries a local fix for `G :: #import,dir \"game\"; G.proc' lookups
 and is the one VS Code's Jails extension runs too.  ~/.local/bin/jails is an
 older build without it.")
 
+;; `:straight nil' only stops this form from installing eglot.  consult-eglot
+;; and eglot-booster depend on it, so straight builds GNU ELPA's eglot anyway,
+;; with its jsonrpc, flymake, eldoc and xref, and that copy shadows Emacs's.
 (use-package eglot
   :straight nil
   :hook

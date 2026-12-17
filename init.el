@@ -243,9 +243,7 @@ files in `server-auth-dir' take their place."
 ;;;; PATH configuration.
 (dolist (dir '("~/.cargo/bin"
                "~/.local/bin"
-               "~/go/bin"
-               "~/projects/Odin"
-               "~/projects/ols"))
+               "~/go/bin"))
   ;; A folder that is on the path already keeps its place: on Windows another
   ;; folder's `claude' comes before ~/.local/bin's on purpose.
   (let ((expanded (expand-file-name dir)))

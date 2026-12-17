@@ -45,8 +45,10 @@ The mode turns on twice for a file, so every call counts double.
 - **A folder before mise's shims on PATH beats a project's pin.** mise puts the
   pinned tools first only when its shims folder is not on PATH; otherwise they
   go where that folder is. On both Linux machines the session's PATH has it, so
-  the PATH block of `init.el` wins: with `~/projects/ols` built, Emacs runs
-  that `ols` whatever a `mise.toml` says (2026-12-17).
+  a tool in `~/.local/bin`, `~/.cargo/bin` or `~/go/bin` wins whatever a
+  `mise.toml` says, and one in `/usr/bin` loses. Don't put a folder with a tool
+  that projects pin into the PATH block of `init.el`: until 2026-12-17 it held
+  `~/projects/Odin` and `~/projects/ols`, whose old builds beat every pin.
 - **An edited `mise.toml` does not reach open buffers.** New buffers get it;
   `M-x mise-update-dir` updates the others. Restart a language server after
   that.

@@ -2,6 +2,20 @@
 
 > Moved verbatim from `CLAUDE.md` on 2026-11-26. The agent-guide table in `CLAUDE.md` routes here.
 
+## Which odin and ols
+
+A project pins both in its `mise.toml`, matching the two releases (Jim,
+2026-12-17), and `global-mise-mode` gives its buffers those versions, so eglot
+starts the pinned `ols` (see [mise](mise.md)). Outside such a project Emacs runs
+what the session's PATH has. The checkouts in `~/projects/ols` and
+`~/projects/Odin` are not used; keep them off PATH.
+
+```toml
+[tools]
+odin = "dev-2026-12"
+ols = "dev-2026-12"
+```
+
 ## Odin editing (`odin-mode`)
 
 Odin uses [`mattt-b/odin-mode`](https://github.com/mattt-b/odin-mode) (the

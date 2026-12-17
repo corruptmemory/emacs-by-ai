@@ -12,6 +12,12 @@
 (setq gc-cons-threshold most-positive-fixnum
       gc-cons-percentage 0.5)
 
+;; Windows: what `~' is, which programs are found first and how new files are
+;; written, all before anything depends on them.
+(when (eq system-type 'windows-nt)
+  (load (expand-file-name "cm-windows" user-emacs-directory) nil 'nomessage)
+  (cm/windows-setup))
+
 (defvar cm/file-name-handler-alist file-name-handler-alist
   "Original `file-name-handler-alist' value, restored after startup.")
 

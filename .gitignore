@@ -16,6 +16,9 @@ tree-sitter/
 # Multiple-cursors state
 .mc-lists.el
 
+# Server files with their authentication keys (Windows)
+server/
+
 # Session state files
 auto-save-list/
 saves/

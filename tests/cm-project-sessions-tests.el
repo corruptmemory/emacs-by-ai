@@ -8,9 +8,11 @@
 
 (ert-deftest cm/session-name-for-project--stable-and-fs-safe ()
   "A session name is deterministic and contains only filesystem-safe chars."
-  (should (equal (cm/session-name-for-project "/tmp/aa/bb") "-tmp-aa-bb"))
+  ;; a drive letter may come before it on Windows
+  (should (string-suffix-p "-tmp-aa-bb" (cm/session-name-for-project "/tmp/aa/bb")))
   ;; trailing slash is normalized to the same name
-  (should (equal (cm/session-name-for-project "/tmp/aa/bb/") "-tmp-aa-bb"))
+  (should (equal (cm/session-name-for-project "/tmp/aa/bb/")
+                 (cm/session-name-for-project "/tmp/aa/bb")))
   ;; unsafe characters are replaced
   (should (string-match-p "\\`[A-Za-z0-9._-]+\\'"
                           (cm/session-name-for-project "/x/y z/@!"))))

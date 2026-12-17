@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run every ERT suite under tests/ in batch.
 set -euo pipefail
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
+# In Git Bash, `pwd -W' gives D:/..., which Emacs can read; elsewhere it fails.
+REPO="$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })"
 rc=0
 emacs -batch -Q \
   --eval "(progn

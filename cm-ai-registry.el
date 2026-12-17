@@ -36,8 +36,10 @@
         (cons 'socket       (ignore-errors
                               (expand-file-name
                                (or (bound-and-true-p server-name) "")
-                               (or (bound-and-true-p server-socket-dir)
-                                   (format "/run/user/%d/emacs" (user-uid))))))
+                               (if server-use-tcp
+                                   server-auth-dir
+                                 (or (bound-and-true-p server-socket-dir)
+                                     (format "/run/user/%d/emacs" (user-uid)))))))
         (cons 'frame_title  (or (ignore-errors
                                   (format-mode-line frame-title-format)) ""))
         (cons 'started      (format-time-string "%FT%T%z"))))
@@ -71,12 +73,14 @@
   (cm/ai-registry--files* cm/ai-registry-dir))
 
 (defun cm/ai-registry--pid-live-p (pid)
-  "Return non-nil if PID is a running process (Linux /proc)."
+  "Return non-nil if PID is a running process."
   (and (integerp pid) (> pid 0)
-       (file-exists-p (format "/proc/%d" pid))))
+       (process-attributes pid)
+       t))
 
 (defun cm/ai-registry--sweep (dir &optional live-pred)
-  "Delete descriptors in DIR whose PID is not live (LIVE-PRED, default /proc)."
+  "Delete descriptors in DIR whose PID is not live.
+LIVE-PRED tells whether a PID is (default `cm/ai-registry--pid-live-p')."
   (let ((live (or live-pred #'cm/ai-registry--pid-live-p)))
     (dolist (f (cm/ai-registry--files* dir))
       (let ((d (cm/ai-registry--read f)))
@@ -104,14 +108,17 @@
 (defun cm/ai-registry-resolve (cwd &optional live-pred)
   "Return the server-name whose project best matches CWD, or nil.
 Match = CWD is within `project_root'; rank by most-specific root, then
-newest `started'.  LIVE-PRED (default /proc) filters dead instances."
+newest `started'.  LIVE-PRED (default `cm/ai-registry--pid-live-p') filters
+dead instances."
   (let* ((cwd (file-name-as-directory (expand-file-name cwd)))
          (live (or live-pred #'cm/ai-registry--pid-live-p))
          (cands (cl-loop for f in (cm/ai-registry--files)
                          for d = (cm/ai-registry--read f)
                          when (and d
                                    (stringp (plist-get d :project_root))
-                                   (string-prefix-p (plist-get d :project_root) cwd)
+                                   ;; D:/a and d:/a are one folder on Windows.
+                                   (string-prefix-p (plist-get d :project_root) cwd
+                                                    (eq system-type 'windows-nt))
                                    (funcall live (plist-get d :pid)))
                          collect d)))
     (when cands

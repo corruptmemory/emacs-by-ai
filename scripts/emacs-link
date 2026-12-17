@@ -14,6 +14,14 @@ BLOCK="${REX_BLOCK:-}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/emacs-link"
 FILES_DIR="/tmp/emacs-link-$UID"
 
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # Without -b, Windows' jq ends its lines with CR LF.
+        jq() { command jq -b "$@"; }
+        # The paths printed are for an agent whose tools know no /tmp.
+        FILES_DIR="$(cygpath -m "$FILES_DIR")" ;;
+esac
+
 STAGE_THRESHOLD=262144
 STAGE_SLICE=98304
 PRUNE_SECONDS=300
@@ -78,7 +86,8 @@ do_install() {
     elif [[ -e "$link" ]]; then
         die "$link exists and is not a symlink; remove it manually"
     fi
-    ln -s "$SCRIPT_PATH" "$link"
+    # MSYS: Git Bash's ln copies the file unless told to make a real link.
+    MSYS=winsymlinks:nativestrict ln -s "$SCRIPT_PATH" "$link"
     echo "Installed: $link -> $SCRIPT_PATH"
     exit 0
 }

@@ -10,6 +10,13 @@ PASSES=0
 check() { # NAME CONDITION-EXIT-STATUS
     if [[ $2 -eq 0 ]]; then PASSES=$((PASSES + 1)); else FAILS=$((FAILS + 1)); echo "FAIL: $1"; fi
 }
+# Without -b, Windows' jq ends its lines with CR LF; and Windows has no file
+# modes, so the checks of those pass there.
+MODES=true
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) MODES=false; jq() { command jq -b "$@"; } ;;
+esac
+mode_is() { ! $MODES || [[ $(stat -c %a "$1") == "$2" ]]; }  # FILE MODE
 has() { grep -qF -- "$2" "$1"; }
 
 setup() {
@@ -17,6 +24,8 @@ setup() {
     export STUB_DIR="$T/stub" ; mkdir -p "$STUB_DIR"
     : > "$STUB_DIR/calls"
     STATE="$T/state"; FILES="$T/files"
+    # Git Bash hands paths to Windows' jq in their Windows form.
+    if type -P cygpath >/dev/null; then FILES=$(cygpath -m "$FILES"); fi
     BLOCK="block:x"; RDIR="$STATE/block_x"
 }
 run() { # args after the global flags; sets OUT ERR RC
@@ -39,8 +48,8 @@ echo '{"emacs":"emacs-1@h","host":"h"}' > "$STUB_DIR/emacs.link.accept.out"
 run accept --emacs emacs-1@h --token secret
 check "accept exits 0" $((RC))
 check "accept saved token" $(jq -e '.token=="secret" and .emacs=="emacs-1@h" and .block=="block:x"' "$RDIR/emacs-1@h.json" >/dev/null; echo $?)
-check "accept record mode 600" $([[ $(stat -c %a "$RDIR/emacs-1@h.json") == 600 ]]; echo $?)
-check "accept dir mode 700" $([[ $(stat -c %a "$RDIR") == 700 ]]; echo $?)
+check "accept record mode 600" $(mode_is "$RDIR/emacs-1@h.json" 600; echo $?)
+check "accept dir mode 700" $(mode_is "$RDIR" 700; echo $?)
 sep=$'\x1f'
 check "accept rex argv" $(has "$STUB_DIR/calls" "-C${sep}emacs-1@h${sep}-b${sep}block:x${sep}do${sep}emacs.link.accept"; echo $?)
 check "accept args token" $(jq -e '.token=="secret"' "$STUB_DIR/emacs.link.accept.1.args" >/dev/null; echo $?)
@@ -87,7 +96,7 @@ run call content
 path=$(jq -r '.files.content' <<<"$OUT")
 check "files path printed" $([[ $path == $FILES/emacs-1@h/content-*-content ]]; echo $?)
 check "files content" $([[ -f $path && $(cat "$path") == $'hello\nworld' ]]; echo $?)
-check "files dir mode 700" $([[ $(stat -c %a "$FILES") == 700 && $(stat -c %a "$FILES/emacs-1@h") == 700 ]]; echo $?)
+check "files dir mode 700" $(mode_is "$FILES" 700 && mode_is "$FILES/emacs-1@h" 700; echo $?)
 done_
 
 # files: old deliveries are pruned
@@ -298,7 +307,7 @@ done_
 
 # the token never reaches jq's argv
 setup; record emacs-1@h
-REALJQ=$(command -v jq)
+REALJQ=$(type -P jq)
 mkdir -p "$T/bin"
 cat > "$T/bin/jq" <<SHIM
 #!/usr/bin/env bash

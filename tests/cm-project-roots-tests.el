@@ -11,7 +11,7 @@
   (should (equal
            (cm/project-roots--parse
             "# full comment\n\n/abs/dir\nrel/dir\n~/home-dir  # trailing\n" "/base")
-           (list "/abs/dir" "/base/rel/dir" (expand-file-name "~/home-dir")))))
+           (mapcar #'expand-file-name '("/abs/dir" "/base/rel/dir" "~/home-dir")))))
 
 (defun cm/test--make-tree ()
   "Create a temp project tree; return its root dir (absolute, slash-terminated)."

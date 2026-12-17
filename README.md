@@ -1,6 +1,6 @@
 # emacs-again
 
-Personal Emacs configuration built from scratch. Requires Emacs 29+ (uses built-in tree-sitter and eglot).
+Personal Emacs configuration built from scratch. Requires Emacs 31+. Runs on Linux and Windows.
 
 ## Quick start
 
@@ -18,25 +18,28 @@ git clone https://github.com/corruptmemory/emacs-by-ai.git ~/projects/my-clone
 emacs --init-directory=~/projects/my-clone
 ```
 
-On first launch, `straight.el` bootstraps itself and installs all packages. Tree-sitter grammars are installed on demand (you'll be prompted).
+On first launch, `straight.el` bootstraps itself and installs all packages. Tree-sitter grammars are installed on demand.
+
+On Windows, clone anywhere and link both places Emacs looks in to the clone; see [docs/agent-guide/windows.md](docs/agent-guide/windows.md).
 
 ## Structure
 
-| File                 | Purpose                                                                                                        |
-|----------------------|----------------------------------------------------------------------------------------------------------------|
-| `early-init.el`      | GC tuning, UI suppression, native-comp settings — runs before `init.el`                                        |
-| `init.el`            | Everything else: packages, keybindings, language configs                                                       |
-| `cm-*.el`            | Sibling libraries: AI bridge, instance registry, agent links, multi-root search, project TAGS, project sessions |
-| `jai-ts-mode.el`     | Jai major mode (regex font-lock, `js-indent-line` indentation; no tree-sitter)                                 |
-| `tests/`             | ERT suites; run `./tests/run-tests.sh`                                                                         |
-| `docs/`              | `agent-guide/` (per-subsystem write-ups `CLAUDE.md` routes to), `plans/` (designs and plans), migration notes  |
-| `CLAUDE.md`          | Claude Code instructions: overview, conventions, and the routing table to `docs/agent-guide/`                  |
-| `themes/`            | Custom color themes (Dracula Pro Blade, Dracula Pro Pro, Naysayer)                                             |
-| `snippets/`          | User-defined yasnippet/tempel snippets                                                                         |
-| `vendor/`            | Vendored upstream assets (currently: `github-markdown.css` for preview)                                        |
-| `local-settings.el`  | Machine-specific overrides (git-ignored)                                                                       |
-| `custom.el`          | Emacs customize output (git-ignored)                                                                           |
-| `scripts/emacs-send` | Send files/commands to a running Emacs (`--install` to symlink)                                                |
+| File | Purpose |
+|---|---|
+| `early-init.el` | GC tuning, UI suppression, native-comp settings — runs before `init.el` |
+| `init.el` | Everything else: packages, keybindings, language configs |
+| `cm-windows.el` | What Windows needs; `early-init.el` loads it there only |
+| `cm-*.el` | Sibling libraries: AI bridge, instance registry, agent links, multi-root search, project TAGS, project sessions |
+| `jai-ts-mode.el` | Jai major mode (regex font-lock, `js-indent-line` indentation; no tree-sitter) |
+| `tests/` | ERT suites; run `./tests/run-tests.sh` |
+| `docs/` | `agent-guide/` (per-subsystem write-ups `CLAUDE.md` routes to), `plans/` (designs and plans), migration notes |
+| `CLAUDE.md` | Claude Code instructions: overview, conventions, and the routing table to `docs/agent-guide/` |
+| `themes/` | Custom color themes (Dracula Pro Blade, Dracula Pro Pro, Naysayer) |
+| `snippets/` | User-defined yasnippet/tempel snippets |
+| `vendor/` | Vendored upstream assets (currently: `github-markdown.css` for preview) |
+| `local-settings.el` | Machine-specific overrides (git-ignored) |
+| `custom.el` | Emacs customize output (git-ignored) |
+| `scripts/emacs-send` | Send files/commands to a running Emacs (`--install` to symlink) |
 
 ## Package management
 
@@ -214,21 +217,21 @@ curl -fsSL https://raw.githubusercontent.com/sindresorhus/github-markdown-css/ma
 
 ## Additional packages
 
-- **ghostel** — terminal emulator built on `libghostty-vt` (the VT engine from the Ghostty terminal); fish shell, 5MB scrollback. Prebuilt native module auto-downloads once per machine on first config load — no cmake/libtool/C-compiler toolchain required (unlike vterm). `M-x ghostel` to open.
+- **ghostel** — terminal emulator built on `libghostty-vt` (the VT engine from the Ghostty terminal); fish shell (bash where there is no fish), 5MB scrollback. Prebuilt native module auto-downloads once per machine on first config load — no cmake/libtool/C-compiler toolchain required (unlike vterm). `M-x ghostel` to open.
 - **editorconfig** — automatically applies `.editorconfig` project settings
-- **flyspell** — spell checking in text-like modes only (text, org, markdown)
+- **flyspell** — spell checking in text-like modes only (text, org, markdown); off without a spell checker
 - **harper** — grammar/spell checking LSP for org, markdown, and text modes via eglot
 - **diff-hl flydiff** — live fringe indicators for unsaved changes (not just uncommitted)
 - **docker** — manage containers, images, volumes, and networks (`C-c D`)
-- **pdf-tools** — PDF viewer with annotation support (fit-page by default)
+- **pdf-tools** — PDF viewer with annotation support (fit-page by default); not on Windows
 
 ## Fonts
 
 Managed via [`fontaine`](https://github.com/protesilaos/fontaine) — named presets that swap the `default` / `fixed-pitch` / `variable-pitch` triplet together (`M-x fontaine-set-preset`).
 
 - **Monospace** (`default`, `fixed-pitch`): TX-02
-- **Variable-pitch:** Inter
-- **Emoji:** JoyPixels
+- **Variable-pitch:** Inter, else Segoe UI
+- **Emoji:** JoyPixels, else Segoe UI Emoji
 
 Prose modes (markdown, gfm, org, text, Info, help/helpful, eww) get [`mixed-pitch-mode`](https://gitlab.com/jabranham/mixed-pitch) automatically — it remaps the buffer's default to the variable-pitch face while leaving faces on `mixed-pitch-fixed-pitch-faces` alone. Result: prose flows in Inter; inline code and fenced blocks stay in TX-02. Both `org-table` and `markdown-table-face` are remapped explicitly so tables keep character-grid alignment (neither face inherits `fixed-pitch` upstream). Per-buffer toggle: `C-c T p`.
 
@@ -244,25 +247,25 @@ Run `M-x all-the-icons-install-fonts` once after first install for icon support.
 
 ## External tool dependencies
 
-| Tool                              | Used by                                                       |
-|-----------------------------------|---------------------------------------------------------------|
-| `ripgrep` (`rg`)                  | consult-ripgrep, deadgrep, dumb-jump                          |
-| `emacs-lsp-booster`               | eglot-booster (`cargo install emacs-lsp-booster`)             |
-| `gopls`                           | Go LSP                                                        |
-| `rust-analyzer`                   | Rust LSP                                                      |
-| `clangd`                          | C/C++ LSP                                                     |
-| `cmake-language-server`           | CMake LSP (optional; highlighting is tree-sitter)             |
-| `pyright`                         | Python LSP                                                    |
-| `typescript-language-server`      | JS/TS LSP                                                     |
-| `dlv` (Delve)                     | Go debugging via Dape                                         |
-| `ols`                             | Odin LSP                                                      |
-| `zls`                             | Zig LSP                                                       |
-| `slangd`                          | Slang shader LSP (AUR `shader-slang-bin`)                     |
-| `haskell-language-server-wrapper` | Haskell LSP                                                   |
-| `bash-language-server`            | Bash LSP                                                      |
-| `fish-lsp`                        | Fish LSP                                                      |
-| `aspell` or `hunspell`            | flyspell spell checking                                       |
-| `cmark-gfm`                       | Markdown preview (`pacman -S cmark-gfm` on Arch)              |
-| `poppler` (dev libs)              | pdf-tools `epdfinfo` build (first use)                        |
-| `docker`                          | docker.el container/image management                          |
-| `harper-ls`                       | Grammar/spell checking for writing modes (`pacman -S harper`) |
+| Tool | Used by |
+|---|---|
+| `ripgrep` (`rg`) | consult-ripgrep, deadgrep, dumb-jump |
+| `emacs-lsp-booster` | eglot-booster (`cargo install emacs-lsp-booster`); off without it |
+| `gopls` | Go LSP |
+| `rust-analyzer` | Rust LSP |
+| `clangd` | C/C++ LSP |
+| `cmake-language-server` | CMake LSP (optional; highlighting is tree-sitter) |
+| `pyright` | Python LSP |
+| `typescript-language-server` | JS/TS LSP |
+| `dlv` (Delve) | Go debugging via Dape |
+| `ols` | Odin LSP |
+| `zls` | Zig LSP |
+| `slangd` | Slang shader LSP (AUR `shader-slang-bin`) |
+| `haskell-language-server-wrapper` | Haskell LSP |
+| `bash-language-server` | Bash LSP |
+| `fish-lsp` | Fish LSP |
+| `aspell` or `hunspell` | flyspell spell checking |
+| `cmark-gfm` | Markdown preview (`pacman -S cmark-gfm` on Arch) |
+| `poppler` (dev libs) | pdf-tools `epdfinfo` build (first use) |
+| `docker` | docker.el container/image management |
+| `harper-ls` | Grammar/spell checking for writing modes (`pacman -S harper`) |

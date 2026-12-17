@@ -207,7 +207,9 @@ For an agent on the same machine as Emacs, with no link.
 **Always `emacs-send -e '(expr)'`, never raw `emacsclient`.** It picks the
 live Emacs whose registered `project_root` contains `$PWD`, and cleans stale
 sockets. With no Emacs running it starts one. Flags: `--list`,
-`--server NAME`, `--project DIR`, `--dry-run`.
+`--server NAME`, `--project DIR`, `--dry-run`. From Git Bash on Windows it works
+the same, over TCP authentication files in place of sockets; see
+[windows](windows.md).
 
 ### Instance registry
 

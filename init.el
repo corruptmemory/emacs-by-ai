@@ -74,10 +74,12 @@
 
 ;;;; Shell configuration — use fish where appropriate.
 ;; bash for non-interactive `shell-command' (predictable scripts); fish for
-;; the interactive `M-x shell' buffer.  The terminal emulator's shell is
-;; configured in its own use-package block (see `ghostel-shell' below).
+;; the interactive `M-x shell' buffer, or bash where there is no fish.  The
+;; terminal emulator's shell is configured in its own use-package block (see
+;; `ghostel-shell' below).  On Windows this is Git for Windows' bash, which
+;; cm-windows.el puts ahead of WSL's.
 (setq shell-file-name (executable-find "bash"))
-(setq-default explicit-shell-file-name "/usr/bin/fish")
+(setq-default explicit-shell-file-name (executable-find "fish"))
 
 ;;;; Auto-revert buffers when files change on disk.
 (global-auto-revert-mode 1)
@@ -197,25 +199,33 @@ image-only clipboard (which would emit \"couldn't convert\" chatter)."
   :straight nil
   :config
   (defun cm/clean-stale-server-sockets ()
-    "Remove server sockets for Emacs PIDs that are no longer running."
-    (let ((dir (or server-socket-dir
-                   (format "/run/user/%d/emacs" (user-uid))
-                   (format "/tmp/emacs%d" (user-uid)))))
+    "Remove server sockets for Emacs PIDs that are no longer running.
+Where Emacs has no Unix sockets (Windows), the server's TCP authentication
+files in `server-auth-dir' take their place."
+    (let ((dir (if server-use-tcp
+                   server-auth-dir
+                 (or server-socket-dir
+                     (format "/run/user/%d/emacs" (user-uid))
+                     (format "/tmp/emacs%d" (user-uid))))))
       (when (file-directory-p dir)
         (dolist (sock (directory-files dir t "\\`emacs-[0-9]+\\'"))
           (let ((pid (string-to-number
                       (substring (file-name-nondirectory sock)
                                  (length "emacs-")))))
             (unless (or (= pid (emacs-pid))
-                        (and (> pid 0)
-                             (file-exists-p (format "/proc/%d" pid))))
+                        (and (> pid 0) (process-attributes pid)))
               (delete-file sock)
               (message "Cleaned stale server socket: %s"
                        (file-name-nondirectory sock))))))))
   (cm/clean-stale-server-sockets)
   (setq server-name (format "emacs-%d" (emacs-pid)))
   (unless (server-running-p)
-    (server-start))
+    ;; The server answers in the locale's encoding, which on Windows has only
+    ;; Western European characters; scripts there read UTF-8 too.
+    (let ((locale-coding-system (if (eq system-type 'windows-nt)
+                                    'utf-8-unix
+                                  locale-coding-system)))
+      (server-start)))
   ;; Register this instance (project-root -> server-name) so agents and
   ;; scripts/emacs-send resolve the right Emacs by project instead of guessing
   ;; last-used.  See cm-ai-registry.el and
@@ -236,11 +246,12 @@ image-only clipboard (which would emit \"couldn't convert\" chatter)."
                "~/go/bin"
                "~/projects/Odin"
                "~/projects/ols"))
+  ;; A folder that is on the path already keeps its place: on Windows another
+  ;; folder's `claude' comes before ~/.local/bin's on purpose.
   (let ((expanded (expand-file-name dir)))
     (unless (member expanded exec-path)
-      (push expanded exec-path))
-    (unless (string-match-p (regexp-quote expanded) (getenv "PATH"))
-      (setenv "PATH" (concat expanded ":" (getenv "PATH"))))))
+      (push expanded exec-path)
+      (setenv "PATH" (concat expanded path-separator (getenv "PATH"))))))
 
 ;;;; mise — per-directory tool environments (Ruby/Node/… managed via mise).
 ;; envrc-style: runs `mise env' per buffer and sets buffer-local `exec-path' /
@@ -252,8 +263,10 @@ image-only clipboard (which would emit \"couldn't convert\" chatter)."
 ;; hard dependency) makes temp-buffer subprocess spawns inherit that buffer-local
 ;; env, which is what lets eglot start the right server binary.  Enabled at
 ;; `after-init' so the manual PATH block above is part of the base environment
-;; mise layers onto.  Needs the `mise' CLI (>= 2025.7.1) on PATH.
+;; mise layers onto.  Needs the `mise' CLI (>= 2025.7.1) on PATH; without it
+;; the mode would complain in every buffer, so it stays off.
 (use-package mise
+  :if (executable-find "mise")
   :hook (after-init . global-mise-mode))
 
 ;;;; Theme load path.
@@ -296,15 +309,21 @@ image-only clipboard (which would emit \"couldn't convert\" chatter)."
 ;;;; (proportional) face.  `mixed-pitch-mode' (configured further down)
 ;;;; flips `default' to `variable-pitch' buffer-locally in prose modes, while
 ;;;; faces that inherit from `fixed-pitch' (code, tables, fences) stay mono.
+(defun cm/first-font (&rest families)
+  "Return the first of the font FAMILIES that is installed.
+Return the first one when none is, as on a text terminal."
+  (or (seq-find (lambda (family) (find-font (font-spec :name family))) families)
+      (car families)))
+
 (use-package fontaine
   :custom
   (fontaine-presets
-   '((regular
+   `((regular
       :default-family "TX-02"
       :default-height 140
       :fixed-pitch-family "TX-02"
       :fixed-pitch-height 1.0
-      :variable-pitch-family "Inter"
+      :variable-pitch-family ,(cm/first-font "Inter" "Segoe UI")
       :variable-pitch-height 1.0
       :line-spacing 0.1)
      (large
@@ -318,7 +337,14 @@ image-only clipboard (which would emit \"couldn't convert\" chatter)."
   (fontaine-mode 1)
   (fontaine-set-preset 'regular))
 
-(set-fontset-font t 'emoji (font-spec :family "JoyPixels") nil 'prepend)
+(set-fontset-font t 'emoji
+                  (font-spec :family (cm/first-font "JoyPixels" "Segoe UI Emoji"))
+                  nil 'prepend)
+;; Fontconfig finds a font for the Nerd Font icons programs print in a
+;; terminal; on Windows Emacs has to be told which one has them.
+(when (eq system-type 'windows-nt)
+  (dolist (icons '((#xe000 . #xf8ff) (#xf0000 . #xf1af0)))
+    (set-fontset-font t icons (font-spec :family "Symbols Nerd Font Mono"))))
 
 ;; Startup-race workaround: `fontaine-set-preset' calls `set-face-attribute'
 ;; on `default' (and friends), which cascades face-spec recomputation across
@@ -1021,9 +1047,11 @@ non-bar (block / end-of-line) style untouched."
   (require 'smartparens-config))
 
 ;;;; Spell checking — flyspell in text-like modes only.
-;;; Use F6 to run flyspell-buffer on demand.
+;;; Use F6 to run flyspell-buffer on demand.  Without a spell checker the mode
+;;; would report an error in every such buffer, so it stays off.
 (use-package flyspell
   :straight nil
+  :if (seq-some #'executable-find '("aspell" "ispell" "hunspell" "enchant-2"))
   :hook
   ((text-mode . flyspell-mode)
    (org-mode . flyspell-mode)
@@ -1126,10 +1154,20 @@ content would always pin it at Popper's 1/6-of-the-frame minimum."
 ;; we trigger it at config-load time so a fresh clone just works.
 ;; `ghostel-download-module' is interactive but only prompts when overwriting
 ;; an existing module, so a clean first-install call is silent.
+;;
+;; Where there is no fish (Windows) the shell is bash, whose integration
+;; ghostel has too; it has none for PowerShell.
 (use-package ghostel
   :custom
-  (ghostel-shell "/usr/bin/fish")
+  (ghostel-shell (or (executable-find "fish")
+                     (list shell-file-name "--login" "-i")))
   :config
+  ;; Only Git for Windows' programs read terminfo on Windows, and they take
+  ;; the colon of C:/... for a separator: less and clear would not know the
+  ;; terminal.
+  (when (eq system-type 'windows-nt)
+    (add-to-list 'ghostel-environment
+                 (concat "TERMINFO=" (cm/windows-unix-path (ghostel--terminfo-directory)))))
   (unless (featurep 'ghostel-module)
     (ignore-errors (ghostel-download-module))))
 
@@ -1260,7 +1298,9 @@ ARGS are CONN, BID and ACTION; a nil ACTION becomes `cm/rexel--here-action'."
 ;; notification naming the Rex session and tab, the program and its state.
 ;; Clicking it shows the terminal in Emacs and asks for Emacs's attention:
 ;; Hyprland marks the workspace, without switching to it.  A terminal's
-;; newer notification replaces its older one.
+;; newer notification replaces its older one.  On Windows there is no D-Bus:
+;; `cm/windows-notify' shows one notification at a time, and a click does
+;; nothing.
 (defvar-local cm/ghostel-notify--id nil
   "ID of this terminal's last desktop notification, which the next replaces.")
 
@@ -1299,8 +1339,6 @@ app, BODY its message, else its state.  The summary names the terminal,
 the program and the state of its newest status record; BODY follows
 unless it only repeats the state.  Clicking the notification runs
 `cm/ghostel-notify-show'."
-  (require 'notifications)
-  (require 'xml)                        ; `xml-escape-string' isn't autoloaded
   (let* ((buffer (current-buffer))
          (record (cdar (bound-and-true-p ghostel-program-status)))
          (state (cm/ghostel-notify--state record))
@@ -1314,15 +1352,20 @@ unless it only repeats the state.  Clicking the notification runs
          (repeat (and state
                       (if-let* ((kind (plist-get record :kind)))
                           (format "%s: %s" (plist-get record :state) kind)
-                        (symbol-name (plist-get record :state))))))
-    (setq cm/ghostel-notify--id
-          (notifications-notify
-           :app-name "Emacs"
-           :title summary
-           :body (xml-escape-string (if (equal body repeat) "" body))
-           :replaces-id cm/ghostel-notify--id
-           :actions '("default" "Show")
-           :on-action (lambda (_id _key) (cm/ghostel-notify-show buffer))))))
+                        (symbol-name (plist-get record :state)))))
+         (text (if (equal body repeat) "" body)))
+    (if (fboundp 'cm/windows-notify)
+        (cm/windows-notify summary text)
+      (require 'notifications)
+      (require 'xml)                    ; `xml-escape-string' isn't autoloaded
+      (setq cm/ghostel-notify--id
+            (notifications-notify
+             :app-name "Emacs"
+             :title summary
+             :body (xml-escape-string text)
+             :replaces-id cm/ghostel-notify--id
+             :actions '("default" "Show")
+             :on-action (lambda (_id _key) (cm/ghostel-notify-show buffer)))))))
 
 (defun cm/ghostel-notify-show (buffer)
   "Show terminal BUFFER, whose notification was clicked, and ask for attention.
@@ -1858,9 +1901,10 @@ older build without it.")
    (sql-mode . xref-union-mode)))
 
 ;;;; eglot-booster — faster JSON parsing for LSP communication.
-;; Requires: cargo install emacs-lsp-booster
+;; Requires: cargo install emacs-lsp-booster; without it eglot runs unboosted.
 (use-package eglot-booster
   :straight (:host github :repo "jdtsmith/eglot-booster")
+  :if (executable-find "emacs-lsp-booster")
   :after eglot
   :config
   (eglot-booster-mode))
@@ -2462,9 +2506,11 @@ With prefix argument REFRESH, rebuild completion cache first."
   (markdown-fontify-code-blocks-natively t)
   (markdown-command "cmark-gfm -e table -e strikethrough -e autolink -e tasklist")
   (markdown-css-paths
-   (list (concat "file://"
-                 (expand-file-name "vendor/github-markdown.css"
-                                   user-emacs-directory))))
+   ;; file:///home/... and file:///c:/... alike.
+   (list (concat "file:///"
+                 (string-remove-prefix
+                  "/" (expand-file-name "vendor/github-markdown.css"
+                                        user-emacs-directory)))))
   (markdown-xhtml-header-content
    "<style>
 .markdown-body {
@@ -2694,7 +2740,10 @@ narrow with truncation save.  Otherwise → error."
   (web-mode-enable-auto-pairing nil))
 
 ;;;; pdf-tools — PDF viewer with annotation support.
+;; Not on Windows: its server program needs a whole MSYS2 to build.  `E' in
+;; Dired opens a PDF in the system's viewer.
 (use-package pdf-tools
+  :if (not (eq system-type 'windows-nt))
   :mode ("\\.pdf\\'" . pdf-view-mode)
   :custom
   (pdf-view-display-size 'fit-page)

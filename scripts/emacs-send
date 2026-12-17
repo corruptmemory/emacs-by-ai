@@ -31,6 +31,64 @@ INSTALL_NAME="emacs-send"
 
 die() { echo "emacs-send: $*" >&2; exit 1; }
 
+# Git Bash on Windows: Emacs has no Unix sockets there, so a server is an
+# authentication file in ~/.emacs.d/server, and Emacs and jq are Windows
+# programs, with Windows' paths and process ids.
+WINDOWS=false
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        WINDOWS=true
+        # Without -b, Windows' jq ends its lines with CR LF.
+        jq() { command jq -b "$@"; }
+        # Emacs' installer leaves it off the PATH.
+        if ! type -P emacsclient >/dev/null; then
+            PATH="$PATH:$(printf '%s\n' "$(cygpath "$PROGRAMFILES")"/Emacs/emacs-*/bin | sort -V | tail -1)"
+        fi ;;
+esac
+
+# Print PATH, absolute, as Emacs writes it.
+native_path() {
+    if $WINDOWS; then cygpath -am "$1"; else realpath "$1"; fi
+}
+
+# Succeed when the process PID runs.  Bash's kill knows no Windows process
+# ids; there it would call every Emacs dead.
+pid_live() {
+    if $WINDOWS; then
+        [[ "$(tasklist -fi "PID eq $1" -nh -fo csv 2>/dev/null)" == '"emacs.exe"'* ]]
+    else
+        kill -0 "$1" 2>/dev/null
+    fi
+}
+
+# Run emacsclient on the server NAME with the remaining arguments.
+client() {
+    local name="$1"; shift
+    if $WINDOWS; then
+        # The arguments go as they are: Git Bash would rewrite what looks like
+        # a path in them.
+        MSYS2_ARG_CONV_EXCL='*' emacsclient \
+            -f "$(cygpath -m "$HOME/.emacs.d/server/$name")" "$@"
+    else
+        emacsclient -s "$name" "$@"
+    fi
+}
+
+# Evaluate EXPR in the server NAME and print its value.
+client_eval() {
+    local name="$1" expr="$2" file rc=0
+    if $WINDOWS && [[ "$expr" == *[![:ascii:]]* ]]; then
+        # Windows' emacsclient reads its arguments in a code page that has few
+        # characters and turns the others into "?", so Emacs reads a file.
+        file=$(mktemp)
+        printf '%s' "$expr" > "$file"
+        client "$name" -e "(eval (with-temp-buffer (let ((coding-system-for-read 'utf-8)) (insert-file-contents \"$(cygpath -m "$file")\")) (read (current-buffer))) t)" || rc=$?
+        rm -f "$file"
+        return "$rc"
+    fi
+    client "$name" -e "$expr"
+}
+
 usage() {
     cat <<'HELP'
 emacs-send — send commands to a running Emacs instance.
@@ -78,7 +136,8 @@ do_install() {
     elif [[ -e "$link" ]]; then
         die "$link exists and is not a symlink; remove it manually"
     fi
-    ln -s "$SCRIPT_PATH" "$link"
+    # MSYS: Git Bash's ln copies the file unless told to make a real link.
+    MSYS=winsymlinks:nativestrict ln -s "$SCRIPT_PATH" "$link"
     echo "Installed: $link -> $SCRIPT_PATH"
     exit 0
 }
@@ -86,6 +145,10 @@ do_install() {
 # Find the server socket directory.
 find_socket_dir() {
     local uid
+    if $WINDOWS; then
+        [[ -d "$HOME/.emacs.d/server" ]] && echo "$HOME/.emacs.d/server"
+        return
+    fi
     uid=$(id -u)
     for dir in "/run/user/$uid/emacs" "/tmp/emacs$uid"; do
         if [[ -d "$dir" ]]; then
@@ -106,7 +169,7 @@ live_servers() {
         local name pid
         name=$(basename "$sock")
         pid=${name#emacs-}
-        if kill -0 "$pid" 2>/dev/null; then
+        if pid_live "$pid"; then
             echo "$name"
         else
             # Stale socket for a dead process — clean it up.
@@ -120,12 +183,14 @@ live_servers() {
 # cm/ai-registry-resolve.  Requires jq; prints nothing if unavailable/no match.
 resolve_by_project() {
     local base="${1:-$PWD}"
-    command -v jq >/dev/null 2>&1 || return 0
+    type -P jq >/dev/null || return 0
     [[ -d "$REGISTRY_DIR" ]] || return 0
     # Normalize logically (no symlink resolution) so a relative or ~ --project
     # can prefix-match an absolute project_root, mirroring the elisp resolver's
     # `expand-file-name`.
     base="$(realpath -sm "$base" 2>/dev/null || printf '%s' "$base")"
+    # Windows' paths differ in form and in the case of their letters.
+    if $WINDOWS; then base="$(cygpath -m "$base")"; base="${base,,}"; fi
     base="${base%/}/"
     local best_name="" best_len=-1 best_started=""
     for f in "$REGISTRY_DIR"/*.json; do
@@ -136,7 +201,8 @@ resolve_by_project() {
         pid=$(jq -r '.pid // empty' "$f" 2>/dev/null)
         started=$(jq -r '.started // empty' "$f" 2>/dev/null)
         [[ -n "$root" && -n "$name" && -n "$pid" ]] || continue
-        kill -0 "$pid" 2>/dev/null || continue          # live only
+        if $WINDOWS; then root="${root,,}"; fi
+        pid_live "$pid" || continue                     # live only
         [[ "$base" == "$root"* ]] || continue           # ancestor match
         len=${#root}
         if (( len > best_len )) || { (( len == best_len )) && [[ "$started" > "$best_started" ]]; }; then
@@ -149,7 +215,7 @@ resolve_by_project() {
 
 # Print live registered instances (project_root, server, PID).
 list_instances() {
-    command -v jq >/dev/null 2>&1 || die "--list requires jq"
+    type -P jq >/dev/null || die "--list requires jq"
     [[ -d "$REGISTRY_DIR" ]] || { echo "(no instances registered)"; return; }
     for f in "$REGISTRY_DIR"/*.json; do
         [[ -e "$f" ]] || continue
@@ -157,7 +223,7 @@ list_instances() {
         root=$(jq -r '.project_root // "?"' "$f" 2>/dev/null) || continue
         name=$(jq -r '.server_name // "?"' "$f" 2>/dev/null)
         pid=$(jq -r '.pid // 0' "$f" 2>/dev/null)
-        kill -0 "$pid" 2>/dev/null || continue
+        pid_live "$pid" || continue
         printf '%-28s %-14s %s\n' "$name" "(PID $pid)" "$root"
     done
     return 0
@@ -166,7 +232,7 @@ list_instances() {
 # Query an Emacs instance for its current buffer name.
 buffer_name_for() {
     local srv="$1"
-    emacsclient -s "$srv" -e '(buffer-name (window-buffer (selected-window)))' 2>/dev/null | tr -d '"'
+    client "$srv" -e '(buffer-name (window-buffer (selected-window)))' 2>/dev/null | tr -d '"'
 }
 
 # Show Rofi picker. Returns chosen server name.
@@ -201,7 +267,7 @@ launch_emacs_with_files() {
     echo "Starting Emacs..." >&2
     local -a args=()
     for f in "$@"; do
-        args+=("$(realpath "$f")")
+        args+=("$(native_path "$f")")
     done
     emacs "${args[@]}" &
     exit 0
@@ -271,7 +337,7 @@ else
     # Project-based resolution first (mirrors cm/ai-registry-resolve).
     target=$(resolve_by_project "${PROJECT_OVERRIDE:-$PWD}")
     if [[ -n "$target" ]]; then
-        # resolve_by_project only checks `kill -0` liveness, which is weaker
+        # resolve_by_project only checks that the process lives, which is weaker
         # than live_servers (also requires the socket file to exist) — cross-
         # validate against the servers array before trusting it.
         _match=""
@@ -305,9 +371,14 @@ if $DRY_RUN; then echo "$target"; exit 0; fi
 # --- send command ---
 
 if $EVAL_MODE; then
-    emacsclient -s "$target" -e "$EXPR"
+    client_eval "$target" "$EXPR"
 else
     for f in "${FILES[@]}"; do
-        emacsclient -s "$target" -n "$(realpath "$f")"
+        path="$(native_path "$f")"
+        if $WINDOWS && [[ "$path" == *[![:ascii:]]* ]]; then
+            client_eval "$target" "(progn (find-file \"$path\") nil)" >/dev/null
+        else
+            client "$target" -n "$path"
+        fi
     done
 fi

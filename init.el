@@ -1595,7 +1595,11 @@ so git stash will refuse to run; clear them with git reset: %s"
   :hook (dired-mode . all-the-icons-dired-mode))
 
 ;;;; ws-butler — unobtrusive whitespace trimming.
+;; From Emacsmirror: MELPA's recipe clones all of NonGNU ELPA (over 400 MB)
+;; from Savannah, and while Savannah is down a fresh machine's init stops here.
+;; The branch is named because straight keeps MELPA's otherwise.
 (use-package ws-butler
+  :straight (:host github :repo "emacsmirror/ws-butler" :branch "master")
   :hook (prog-mode . ws-butler-mode))
 
 ;;;; editorconfig — respect .editorconfig project settings.

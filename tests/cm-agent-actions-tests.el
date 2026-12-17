@@ -14,9 +14,7 @@
           (cm/agent-link--pages (make-hash-table :test #'equal))
           (cm/agent-link--stages (make-hash-table :test #'equal))
           (cm/agent-link-changed-hook nil)
-          (link (cl-letf (((symbol-function 'cm/agent-link--conn-host)
-                           (lambda (_conn) nil)))
-                  (cm/agent-link--add 'conn "s1" "b1" "x"))))
+          (link (cm/agent-link--add nil "s1" "b1" "x")))
      ,@body))
 
 (defun cm/agent-actions-test--call (link name args)
@@ -24,7 +22,7 @@
   (let ((full (concat "emacs." name)))
     (cm/agent-link--dispatch
      full (cons (cons 'token (cm/agent-link-token link)) args)
-     `((conn . conn) (call_id . "c1") (action . ,full) (block_id . "b1")))))
+     '((host . nil) (session_id . nil) (block_id . "b1")))))
 
 (defun cm/agent-actions-test--code (result)
   "Return the error code of RESULT, or nil."

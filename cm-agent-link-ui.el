@@ -4,7 +4,7 @@
 ;; (Emacs types a runnable connect line into it), unlinking, a picker for
 ;; which agent an interaction goes to, pushing text to an agent through
 ;; Rex, and a `list-buffers'-style view of the links.  Every command needs
-;; a rexel that offers client actions.
+;; rexel 0.8.0 or later.
 ;; See docs/plans/2026-12-07-emacs-agent-link-design.md.
 ;;; Code:
 
@@ -64,8 +64,9 @@ and a failed paste sends no Enter.  When the two requests are not both
 answered within `cm/agent-link--type-timeout' seconds, a message says
 that typing did not finish."
   (cm/agent-link--check-type-size text)
-  (let* ((conn (or (cm/agent-link--conn-for-host (cm/agent-link-host link))
-                   (user-error "Server of %s is unreachable" (cm/agent-link-name link))))
+  (unless (cm/agent-link--connected-p (cm/agent-link-host link))
+    (user-error "Server of %s is unreachable" (cm/agent-link-name link)))
+  (let* ((host (cm/agent-link-host link))
          (name (cm/agent-link-name link))
          (sid (cm/agent-link-session-id link))
          (bid (cm/agent-link-block-id link))
@@ -73,8 +74,8 @@ that typing did not finish."
                              (lambda ()
                                (message "Agent %s: typing did not finish" name)))))
     (cl-flet ((send (event then)
-                (cm/agent-link--session-request
-                 conn sid "block.event"
+                (cm/agent-link--request
+                 host "block.event"
                  `((session_id . ,sid) (block_id . ,bid) (event . ,event))
                  (lambda (_result err)
                    (cond
@@ -90,9 +91,11 @@ that typing did not finish."
                (signal (car err) (cdr err)))))))
 
 (defun cm/agent-link--ensure-available ()
-  "Signal a `user-error' unless rexel offers client actions."
+  "Signal a `user-error' saying why, unless agent links work here."
   (unless (cm/agent-link-available-p)
-    (user-error "rexel has no client actions; update rexel")))
+    (user-error (if (cm/agent-link-supported-p)
+                    "Agent links need rexel 0.8.0 or later"
+                  "Agent links are not set up on Windows yet: see docs/agent-guide/windows.md"))))
 
 ;; --- Blocks ------------------------------------------------------------------
 
@@ -227,8 +230,7 @@ program."
     (let* ((buffer (cm/agent-link--pick-block-buffer "Push to block: "))
            (location (or (cm/agent-link--block-location buffer)
                          (user-error "%s is not a Rex block" (buffer-name buffer)))))
-      (cons (cm/agent-link--make :conn (nth 0 location)
-                                 :host (cm/agent-link--conn-host (nth 0 location))
+      (cons (cm/agent-link--make :host (nth 0 location)
                                  :session-id (nth 1 location) :block-id (nth 2 location)
                                  :name (buffer-name buffer))
             (and (cm/agent-link--agent-buffer-p buffer) t)))))
@@ -397,10 +399,10 @@ The list is rendered again when the answers arrive."
   (cm/agent-links--render)
   (let ((buffer (current-buffer)))
     (dolist (link cm/agent-link--links)
-      (when-let* ((conn (cm/agent-link--conn-for-host (cm/agent-link-host link))))
+      (when (cm/agent-link--connected-p (cm/agent-link-host link))
         (condition-case err
-            (cm/agent-link--session-request
-             conn (cm/agent-link-session-id link) "block.method"
+            (cm/agent-link--request
+             (cm/agent-link-host link) "block.method"
              `((session_id . ,(cm/agent-link-session-id link))
                (block_id . ,(cm/agent-link-block-id link))
                (method . "program_status"))

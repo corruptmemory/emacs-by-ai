@@ -6,7 +6,8 @@ through `emacs-send` and the instance registry for an agent in any terminal
 on this machine.
 
 **First trap:** a reply over 128 KiB (131072 bytes of result JSON) is paged,
-and a reply near 1 MiB makes Rex drop every terminal on that server.
+and rexel refuses to send one over the server's message limit (1 MiB), which
+fails the call.
 `emacs-link` fetches the pages for you; code that answers an action must
 return large content as a `files` entry, never inline.
 
@@ -117,8 +118,6 @@ machine, so a remote agent reads its own copy. Before it writes one,
 - An `edit` text over 262144 bytes is staged to Emacs in slices of 98304
   bytes; `emacs-link` does this when the text is large.
 - Page and stage stores expire after 300 seconds.
-- rexel refuses to send a reply over `rexel-client-reply-max-bytes` (262144)
-  with `too_large`.
 
 ### Errors
 
@@ -138,7 +137,6 @@ An application error is a result `{"error": {"code": ..., "message": ...}}`;
 | `bad_result` | The result is no JSON value, or an edit package was unexpected |
 | `eval_error` | `eval` failed to read or run the form |
 | `failed` | Any other error inside an action, with its message |
-| `too_large` | rexel's reply guard refused a reply over 262144 bytes |
 
 ### Health and the Emacs keys
 
@@ -177,28 +175,50 @@ asks before pasting unless the agent is known to run: a link that is `ok`
 with a reported program, or, with no links, a block whose buffer reports an
 agent program. Typing refuses text over 262144 bytes of UTF-8.
 
-### The rexel patch
+### What links need from rexel
 
-Client actions need a rexel with the patch (branch `client-actions` in
-`straight/repos/rexel`, not pushed). It adds `rexel-client-label`,
-`rexel-client-actions`, `rexel-client-actions-update` and the public helpers
-`rexel-request`, `rexel-request-in-session`, `rexel-connections`, `rexel-connection-host`,
-`rexel-connection-ready-p`, `rexel-block-location`, `rexel-block-buffer`
-(optional CONN) and `rexel-show-block`. This repo calls rexel only through
-those, via the adapter functions in `cm-agent-link.el`; never advise rexel's
-private functions. Without the patch the link commands signal a `user-error`
-("rexel has no client actions; update rexel"). The patch hot-reloads: load it
-and call `rexel-client-actions-update` to set the label and declare the
-actions on open connections. The label reaches the server in the hello,
-at the next reconnect. Requests that name a session (the health check, typing
-the connect line, a push) go through `rexel-request-in-session`, because Rex
-answers them only on a connection attached to that session; when rexel holds no
-attachment, the request attaches the connection and leaves it attached (a
-detach could overtake the next request).
+rexel 0.8.0 or later, which needs ghostel 0.69.0 and Rex 1.0.0. Until
+2026-12-17 links ran on a patch of our own, offered upstream as
+[dakra/rexel#11](https://github.com/dakra/rexel/pull/11). The maintainer
+closed it in favor of another design,
+[#17](https://github.com/dakra/rexel/pull/17), which 0.8.0 has.
+
+The adapter functions in `cm-agent-link.el` are the only callers of rexel,
+and they use its public functions alone (rexel's README, "For other
+packages"). Never advise rexel's private functions for links. Without
+0.8.0 the link commands signal a `user-error`; on Windows they do so until
+`cm/windows-agent-links` is on (see [windows](windows.md)).
+
+- `cm/agent-link-install` sets `rexel-client-label`, with `setopt` so that its
+  setter labels the open connections, and defines every action with
+  `rexel-define-action`, which declares them there too.
+- rexel names a server by its host label, nil being this machine's.
+  **Trap:** `rexel-host` also returns nil for a block whose connection
+  closed. `cm/agent-link--block-location` asks `rexel-attached-p` to tell the
+  two apart.
+- An action runs from a timer, not in the connection's filter, and the caller
+  waits 10 seconds, or as long as its `--timeout` says, at most 30.
+- Rex checks a call's arguments against the action's schema before Emacs sees
+  it. A wrong type is a rex failure (exit 2), not one of the errors above.
+- A request can name a session Emacs is not attached to: the health check,
+  typing the connect line, a push. For the first one rexel asks for the
+  events of every session (`session.attach_all`); it attaches to none.
+- Every program of the server's account can call the actions, on every
+  machine Emacs is connected to. The token is what protects them.
+
+**Trap:** `rex -b BLOCK` finds only blocks of the caller's own session. To act
+as another block's agent in a test, set `REX_BLOCK` to its ID instead of
+passing `--block`; otherwise `emacs-link` calls Emacs "unreachable".
+
 Typing into a block is two `block.event` calls, a paste and then an Enter key
 event; the terminal's `input` method needs control API revision 35 and rexel
-speaks 24. When the two are not both answered within 10 seconds, a message
+speaks 31. When the two are not both answered within 10 seconds, a message
 says typing did not finish.
+
+Verified live on 2026-12-17 on the laptop, with one block there and one on the
+desktop: accept, `eval`, a paged `content` of 350 KB, a staged `edit` of
+300 KB, a stale tick, the review gate, a push, opening a block from the list,
+a closed terminal, and a redial after the connection was closed.
 
 ## Same machine
 

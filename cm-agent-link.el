@@ -9,9 +9,10 @@
 ;; results, and pages a result whose JSON is too large for one reply.
 ;;
 ;; All Rex access goes through the adapter functions below, so the rest of
-;; the library loads and runs without rexel, and tests replace them.  The
-;; library loads without the rexel feature it needs; `cm/agent-link-install'
-;; does nothing until rexel offers client actions.
+;; the library loads and runs without rexel, and tests replace them.  They
+;; use only rexel's public functions, which need rexel 0.8.0 or later;
+;; `cm/agent-link-install' does nothing on an older one.  rexel names a server
+;; by its host label, nil being this machine's.
 ;; See docs/plans/2026-12-07-emacs-agent-link-design.md.
 ;;; Code:
 
@@ -20,36 +21,36 @@
 (require 'subr-x)
 
 (declare-function project-root "project")
-(declare-function rexel-request "rexel")
-(declare-function rexel-request-in-session "rexel")
-(declare-function rexel-connections "rexel")
-(declare-function rexel-connection-host "rexel")
-(declare-function rexel-connection-ready-p "rexel")
-(declare-function rexel-block-location "rexel")
-(declare-function rexel-client-actions-update "rexel")
-(declare-function cm/rexel-connect-hosts "init")
 (declare-function cm/agent-links "cm-agent-link-ui")
+(declare-function rexel-attached-p "rexel")
 (declare-function rexel-block-buffer "rexel")
 (declare-function rexel-block-buffers "rexel")
+(declare-function rexel-block-id "rexel")
+(declare-function rexel-connect "rexel")
+(declare-function rexel-connected-hosts "rexel")
+(declare-function rexel-define-action "rexel")
+(declare-function rexel-host "rexel")
+(declare-function rexel-request "rexel")
+(declare-function rexel-session-id "rexel")
 (declare-function rexel-session-label "rexel")
 (declare-function rexel-show-block "rexel")
 (defvar rexel-client-label)
-(defvar rexel-client-actions)
+(defvar cm/windows-agent-links)
 
 ;; --- Links -------------------------------------------------------------------
 
 (cl-defstruct (cm/agent-link (:constructor cm/agent-link--make) (:copier nil))
   "A link between this Emacs and the agent in one Rex terminal block.
 ID is a short local number for the UI and TOKEN the agent's proof.
-CONN is the rexel connection to the agent's server and HOST that
-server's label, nil for this machine.  SESSION-ID and BLOCK-ID name the
-agent's terminal, and NAME is the link's unique display name.  STATE is
-one of `pending', `ok', `idle', `retrying' or `broken', entered at SINCE
+HOST is the label of the agent's server, nil for this machine's.
+SESSION-ID and BLOCK-ID name the agent's terminal, and NAME is the
+link's unique display name.  STATE is one of `pending', `ok', `idle',
+`retrying' or `broken', entered at SINCE
 \(a `float-time').  FAILURES, NEXT-CHECK and REASON are health
 bookkeeping: consecutive failed checks, when the next check is due, and
 why the link is not `ok'.  PROGRAM is the agent's program state last
 reported by `cm/agent-link--program-state', or nil."
-  id token conn host session-id block-id name state since failures
+  id token host session-id block-id name state since failures
   next-check reason program)
 
 (defvar cm/agent-link--links nil
@@ -80,34 +81,28 @@ Errors of the hook are shown as messages."
 
 ;; --- Rex adapter -------------------------------------------------------------
 
-(defun cm/agent-link--request (conn method payload callback)
-  "Call METHOD of Rex's control API with PAYLOAD on the connection CONN.
-CALLBACK receives the result and the error object, one of them nil."
-  (rexel-request conn method payload callback))
+(defun cm/agent-link--request (host method payload callback)
+  "Call METHOD of Rex's control API with PAYLOAD on the server HOST.
+CALLBACK receives the result and the error object, one of them nil.  It
+can be called before this function returns, as without a connection."
+  (rexel-request host method payload callback))
 
-(defun cm/agent-link--session-request (conn sid method payload callback)
-  "Call METHOD with PAYLOAD, a request about session SID, on CONN.
-CALLBACK receives the result and the error object, one of them nil.
-Rex answers such requests only on a connection attached to SID, so
-rexel attaches CONN when it is not and leaves it attached."
-  (rexel-request-in-session conn sid method payload callback))
-
-(defun cm/agent-link--connections ()
-  "Return rexel's open, welcomed server connections."
-  (and (fboundp 'rexel-connections) (rexel-connections)))
-
-(defun cm/agent-link--conn-host (conn)
-  "Return the host label of the connection CONN, nil for this machine."
-  (rexel-connection-host conn))
-
-(defun cm/agent-link--conn-ready-p (conn)
-  "Return non-nil when the connection CONN is open and welcomed."
-  (rexel-connection-ready-p conn))
+(defun cm/agent-link--connected-p (host)
+  "Return t when Emacs has an open connection to the server HOST, else nil."
+  (and (fboundp 'rexel-connected-hosts)
+       (member host (rexel-connected-hosts))
+       t))
 
 (defun cm/agent-link--block-location (&optional buffer)
-  "Return (CONN SESSION-ID BLOCK-ID) for the Rex block BUFFER shows, or nil.
-BUFFER defaults to the current buffer."
-  (and (fboundp 'rexel-block-location) (rexel-block-location buffer)))
+  "Return (HOST SESSION-ID BLOCK-ID) for the Rex block BUFFER shows, or nil.
+BUFFER defaults to the current buffer.  Return nil for a block whose
+server connection closed: `rexel-host' gives such a block the nil of this
+machine's server."
+  (when-let* ((block-id (and (fboundp 'rexel-block-id) (rexel-block-id buffer)))
+              (session-id (rexel-session-id buffer)))
+    (let ((host (rexel-host buffer)))
+      (and (rexel-attached-p host session-id)
+           (list host session-id block-id)))))
 
 (defun cm/agent-link--block-buffers ()
   "Return the attached rexel block buffers, most recently selected first."
@@ -115,49 +110,44 @@ BUFFER defaults to the current buffer."
 
 (defun cm/agent-link--session-label (buffer)
   "Return the Rex session label of BUFFER's block, or nil."
-  (and (fboundp 'rexel-session-label)
-       (with-current-buffer buffer (rexel-session-label))))
+  (and (fboundp 'rexel-session-label) (rexel-session-label buffer)))
 
 (defun cm/agent-link--block-buffer (link)
   "Return the live rexel buffer that shows LINK's block, or nil."
   (and (fboundp 'rexel-block-buffer)
-       (rexel-block-buffer (cm/agent-link-block-id link)
-                           (cm/agent-link--conn-for-host (cm/agent-link-host link)))))
+       (rexel-block-buffer (cm/agent-link-block-id link))))
 
 (defun cm/agent-link--show-block (link)
   "Show LINK's block in the selected window, attaching it when needed.
-Signal a `user-error' when the link's server has no ready connection.
+Signal a `user-error' when the link's server has no open connection.
 Attaching is asynchronous: the block appears once the server answers."
-  (let ((conn (or (cm/agent-link--conn-for-host (cm/agent-link-host link))
-                  (user-error "Server of %s is unreachable" (cm/agent-link-name link)))))
-    (rexel-show-block conn (cm/agent-link-session-id link) (cm/agent-link-block-id link))))
-
-(defun cm/agent-link--conn-for-host (host)
-  "Return the ready connection to the server labelled HOST, or nil.
-HOST nil means this machine.  A dropped connection is replaced by a new
-object when it is dialled again, so a link's own connection is only a
-cache."
-  (seq-find (lambda (conn)
-              (and (cm/agent-link--conn-ready-p conn)
-                   (equal (cm/agent-link--conn-host conn) host)))
-            (cm/agent-link--connections)))
+  (unless (cm/agent-link--connected-p (cm/agent-link-host link))
+    (user-error "Server of %s is unreachable" (cm/agent-link-name link)))
+  (rexel-show-block (cm/agent-link-host link) (cm/agent-link-session-id link)
+                    (cm/agent-link-block-id link)))
 
 (defun cm/agent-link--redial (host)
-  "Ask for a new connection to the server labelled HOST.
-This runs `cm/rexel-connect-hosts' when it is defined, and does nothing
-otherwise.  Its messages go to *Messages* only, not the echo area."
-  (ignore host)
-  (when (fboundp 'cm/rexel-connect-hosts)
+  "Ask for a new connection to the server HOST, without waiting for it.
+Messages go to *Messages* only, not the echo area."
+  (when (fboundp 'rexel-connect)
     (let ((inhibit-message t))
       (with-demoted-errors "cm/agent-link: redial: %S"
-        (cm/rexel-connect-hosts)))))
+        (rexel-connect host)))))
+
+(defun cm/agent-link-supported-p ()
+  "Return non-nil when agent links are set up for this operating system.
+On Windows that is the value of `cm/windows-agent-links'."
+  (or (not (eq system-type 'windows-nt))
+      (bound-and-true-p cm/windows-agent-links)))
 
 (defun cm/agent-link-available-p ()
-  "Return non-nil when rexel is loadable and offers client actions."
-  (and (or (featurep 'rexel)
+  "Return non-nil when this system has agent links and rexel carries them.
+That takes rexel 0.8.0, the first with `rexel-define-action'."
+  (and (cm/agent-link-supported-p)
+       (or (featurep 'rexel)
            (with-demoted-errors "cm/agent-link: loading rexel: %S"
              (require 'rexel nil t)))
-       (fboundp 'rexel-client-actions-update)))
+       (fboundp 'rexel-define-action)))
 
 ;; --- Identity and tokens -----------------------------------------------------
 
@@ -193,31 +183,26 @@ The bits come from /dev/urandom when it is readable, else from a hash of
             candidate (format "%s:%d" name n)))
     candidate))
 
-(defun cm/agent-link--add (conn session-id block-id name)
-  "Return the link to block BLOCK-ID of session SESSION-ID on CONN.
-An existing link to that block on CONN's server is returned as it is,
-with CONN as its connection.  Otherwise a new `pending' link with a
-fresh token is made, named NAME or, when another link has that name,
-NAME:2, NAME:3 and so on, and `cm/agent-link-changed-hook' runs."
-  (let* ((host (cm/agent-link--conn-host conn))
-         (link (seq-find (lambda (link)
-                           (and (equal (cm/agent-link-block-id link) block-id)
-                                (or (eq (cm/agent-link-conn link) conn)
-                                    (equal (cm/agent-link-host link) host))))
-                         cm/agent-link--links)))
-    (if link
-        (setf (cm/agent-link-conn link) conn)
-      (setq link (cm/agent-link--make
-                  :id (cl-incf cm/agent-link--last-id)
-                  :token (cm/agent-link--new-token)
-                  :conn conn :host host
-                  :session-id session-id :block-id block-id
-                  :name (cm/agent-link--unique-name name)
-                  :state 'pending :since (cm/agent-link--now) :failures 0))
-      (push link cm/agent-link--links)
-      (cm/agent-link--ensure-timer)
-      (cm/agent-link--changed))
-    link))
+(defun cm/agent-link--add (host session-id block-id name)
+  "Return the link to block BLOCK-ID of session SESSION-ID on the server HOST.
+An existing link to that block is returned as it is.  Otherwise a new
+`pending' link with a fresh token is made, named NAME or, when another
+link has that name, NAME:2, NAME:3 and so on, and
+`cm/agent-link-changed-hook' runs."
+  (or (seq-find (lambda (link)
+                  (and (equal (cm/agent-link-block-id link) block-id)
+                       (equal (cm/agent-link-host link) host)))
+                cm/agent-link--links)
+      (let ((link (cm/agent-link--make
+                   :id (cl-incf cm/agent-link--last-id)
+                   :token (cm/agent-link--new-token)
+                   :host host :session-id session-id :block-id block-id
+                   :name (cm/agent-link--unique-name name)
+                   :state 'pending :since (cm/agent-link--now) :failures 0)))
+        (push link cm/agent-link--links)
+        (cm/agent-link--ensure-timer)
+        (cm/agent-link--changed)
+        link)))
 
 (defun cm/agent-link--remove (link)
   "Drop LINK and remember its token as closed.
@@ -261,8 +246,8 @@ The last value also spaces the checks of a `broken' link.")
 (defconst cm/agent-link--closed-codes '("not_found" "session_not_found")
   "Error codes of a health check whose terminal is gone.
 `block.method' answers \"not_found\" for a block that no longer exists,
-and the session request answers \"session_not_found\" for a session
-that no longer exists, as after its last tab closed.")
+and \"session_not_found\" for one of a session that no longer exists, as
+after its last tab closed.")
 
 (defvar cm/agent-link--timer nil
   "The repeating timer that runs `cm/agent-link--tick', or nil.")
@@ -351,19 +336,18 @@ Return nil when no record names an app."
 
 (defun cm/agent-link--check (link)
   "Check LINK's health asynchronously and record the outcome.
-With no ready connection to the link's server, count a failure and,
+With no open connection to the link's server, count a failure and,
 unless the link is already `broken', ask for a redial.  Otherwise ask
 Rex for the block's program status; a block or session that is gone
 breaks the link.  A check that has no answer within
 `cm/agent-link--check-timeout' seconds counts as one failure, and an
 answer after that is ignored."
-  (let ((conn (cm/agent-link--conn-for-host (cm/agent-link-host link))))
-    (if (not conn)
+  (let ((host (cm/agent-link-host link)))
+    (if (not (cm/agent-link--connected-p host))
         (let ((broken (eq (cm/agent-link-state link) 'broken)))
           (cm/agent-link--record-failure link "server unreachable")
           (unless broken
-            (cm/agent-link--redial (cm/agent-link-host link))))
-      (setf (cm/agent-link-conn link) conn)
+            (cm/agent-link--redial host)))
       (let ((done nil) (timer nil))
         (cl-labels
             ((settle (fn)
@@ -388,9 +372,8 @@ answer after that is ignored."
           (setq timer (run-at-time cm/agent-link--check-timeout nil
                                    (lambda () (fail "no answer"))))
           (condition-case err
-              (cm/agent-link--session-request
-               conn (cm/agent-link-session-id link)
-               "block.method"
+              (cm/agent-link--request
+               host "block.method"
                `((session_id . ,(cm/agent-link-session-id link))
                  (block_id . ,(cm/agent-link-block-id link))
                  (method . "program_status"))
@@ -529,31 +512,22 @@ Return the full name, \"emacs.NAME\"."
             (append cm/agent-link--actions (list action))))
     full))
 
-(defun cm/agent-link--rexel-spec (action)
-  "Return the `rexel-client-actions' entry for ACTION of the registry."
-  (let ((name (plist-get action :name)))
-    (list :name name
-          :title (plist-get action :title)
-          :description (plist-get action :description)
-          :args (plist-get action :args)
-          :function (lambda (args call)
-                      (cm/agent-link--dispatch name args call)))))
-
 (defun cm/agent-link-install ()
   "Offer this Emacs's label and the linked agents' actions on Rex.
-Set `rexel-client-label' to `cm/agent-link-label', replace the entries
-of `rexel-client-actions' whose names begin with \"emacs.\" with the
-defined actions, and declare them on the open connections.  Return
-non-nil, or do nothing and return nil when rexel lacks client actions."
+Set `rexel-client-label' to `cm/agent-link-label' and define every action
+of the registry with `rexel-define-action', which declares them on the
+open connections too.  Return non-nil, or do nothing and return nil when
+`cm/agent-link-available-p' does."
   (when (cm/agent-link-available-p)
-    (setq rexel-client-label #'cm/agent-link-label
-          rexel-client-actions
-          (append (seq-remove (lambda (spec)
-                                (string-prefix-p "emacs."
-                                                 (plist-get spec :name)))
-                              rexel-client-actions)
-                  (mapcar #'cm/agent-link--rexel-spec cm/agent-link--actions)))
-    (rexel-client-actions-update)
+    ;; Its setter labels the open connections.
+    (setopt rexel-client-label (cm/agent-link-label))
+    (dolist (action cm/agent-link--actions)
+      (let ((name (plist-get action :name)))
+        (rexel-define-action
+         name (lambda (args call) (cm/agent-link--dispatch name args call))
+         :title (plist-get action :title)
+         :description (plist-get action :description)
+         :args (plist-get action :args))))
     t))
 
 ;; --- Page and stage stores ---------------------------------------------------

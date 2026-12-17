@@ -1216,17 +1216,11 @@ The connections are made once Emacs is idle; see `cm/rexel-connect-hosts'.")
 (defun cm/rexel-connect-hosts ()
   "Connect rexel to every Rex server it knows and is not connected to.
 No session is attached.  A server that cannot be dialled is named in a
-message, by rexel or here."
+message by rexel."
   (interactive)
   (require 'rexel)
-  (dolist (host (rexel--hosts))
-    (unless (seq-find (lambda (conn) (equal (rexel--conn-endpoints conn) (cdr host)))
-                      rexel--conns)
-      (condition-case err
-          (rexel--connect host #'ignore)
-        (error (message "rexel: cannot connect to %s: %s"
-                        (or (car host) "this machine")
-                        (error-message-string err)))))))
+  (mapc #'rexel-connect
+        (seq-difference (rexel-known-hosts) (rexel-connected-hosts))))
 
 (add-hook 'emacs-startup-hook
           (lambda ()
@@ -2914,9 +2908,9 @@ independently without cross-contamination."
 (define-key cm/ai-map (kbd "L") #'cm/agent-links)
 
 ;; The actions and the commands load with rexel, after `cm-agent-link'
-;; above, whichever of the two loads first.  On a rexel without client
-;; actions `cm/agent-link-install' does nothing and the commands signal a
-;; user-error.
+;; above, whichever of the two loads first.  On a rexel before 0.8.0, and
+;; on Windows until `cm/windows-agent-links' is on, `cm/agent-link-install'
+;; does nothing and the commands signal a user-error.
 (with-eval-after-load 'rexel
   (when (featurep 'cm-agent-link)
     (load (locate-user-emacs-file "cm-agent-actions") t)

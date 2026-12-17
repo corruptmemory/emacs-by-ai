@@ -303,8 +303,7 @@ Windows this machine's server takes another way: see [windows](windows.md#rex).
     Rex Rune does.
     - It attaches nothing and never waits.
     - A server that can't be reached is named in a message, by rexel
-      (`rexel: cannot reach laptop: …`) or, for an error while dialling, by
-      `cm/rexel-connect-hosts`.
+      (`rexel: cannot reach laptop: …`).
     - A connection with no session attached is not redialled when it drops:
       rexel forgets it and stops its ssh forward. Run
       `M-x cm/rexel-connect-hosts` to connect again.
@@ -336,13 +335,22 @@ All three come from straight, with recipes in `init.el`:
   ("extensions/consult-rexel/*.el")`.
 
 rexel needs:
-- ghostel 0.66.0, installed here.
+- ghostel 0.69.0, which has its own native module: straight rebuilds ghostel at
+  the next start, and the module is downloaded then, without a question.
+  Update both clones together.
 - websocket 1.15 or later. The installed clone, `straight/repos/emacs-websocket`,
   says `;; Version: 1.16`. Its `websocket-version` variable still says
   "1.12"; ignore it.
-- Rex 0.1.0-preview.25 or later: rexel 0.7.0 speaks control API revision 24.
-  On the desktop on 2026-11-30 the CLI was `0.1.0-snapshot.2808` and the
-  server `0.1.0-snapshot.2755` (API revision 28).
+- Rex 1.0.0 or later: rexel 0.8.0 speaks control API revision 31. On
+  2026-12-17 the server was `1.0.2-snapshot.3391` on the laptop (revision 48)
+  and `1.0.2-snapshot.3243` on the desktop (revision 44).
+
+New in rexel 0.8.0 and left at its defaults: `rex open URL` or `rex open FILE`
+in a block opens it in Emacs, which asks first (`rexel-open-urls`).
+
+To update rexel and ghostel, fast-forward both clones under `straight/repos`
+and start Emacs; straight rebuilds what changed. Then check the **Trap** under
+"Where a block opens", and on Windows those in [windows](windows.md).
 
 `rexel-block-buffers` is not autoloaded, so code that calls it before rexel
 loads must `(require 'rexel)` first.

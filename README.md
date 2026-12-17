@@ -154,7 +154,7 @@ Custom xref-based cross-project reference search for SQL identifiers:
 
 ## Agent links
 
-A coding agent in a Rex terminal block links to this Emacs and reads or edits what is open here. The agent side is `scripts/emacs-link` (`emacs-link --install`); links need a rexel with client actions.
+A coding agent in a Rex terminal block links to this Emacs and reads or edits what is open here. The agent side is `scripts/emacs-link` (`emacs-link --install`); links need rexel 0.8.0 or later.
 
 | Key | Action |
 |---|---|

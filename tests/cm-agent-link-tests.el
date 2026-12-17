@@ -5,7 +5,6 @@
 (require 'cm-agent-link)
 
 (defvar rexel-client-label)
-(defvar rexel-client-actions)
 
 (defvar cm/agent-link-test--timers nil
   "Fake timers made by `run-at-time' during a test, each (SECONDS REPEAT FUNCTION).")
@@ -40,15 +39,9 @@
                         (delq timer cm/agent-link-test--timers))))
                ((symbol-function 'cm/agent-link--redial)
                 (lambda (_host) nil))
-               ((symbol-function 'cm/agent-link--conn-for-host)
-                (lambda (_host) 'test-conn))
-               ((symbol-function 'cm/agent-link--conn-host) (lambda (_conn) nil))
+               ((symbol-function 'cm/agent-link--connected-p) (lambda (_host) t))
                ((symbol-function 'cm/agent-link--request)
                 (lambda (&rest _) (error "No Rex server in tests")))
-               ((symbol-function 'cm/agent-link--session-request)
-                (lambda (&rest _) (error "No Rex server in tests")))
-               ((symbol-function 'cm/agent-link--connections) (lambda () nil))
-               ((symbol-function 'cm/agent-link--conn-ready-p) (lambda (_conn) t))
                ((symbol-function 'cm/agent-link--block-location)
                 (lambda (&optional _buffer) nil)))
        ,@body)))
@@ -57,9 +50,8 @@
   "Dispatch the action emacs.NAME with ARGS, as called from BLOCK-ID."
   (let ((full (concat "emacs." name)))
     (cm/agent-link--dispatch
-     full args `((conn . test-conn) (call_id . "c1") (action . ,full)
-                 (origin . "cli") (session_id . nil) (block_id . ,block-id)
-                 (requester . "rex")))))
+     full args `((host . nil) (buffer . nil) (session_id . nil)
+                 (block_id . ,block-id) (origin . "cli") (requester . nil)))))
 
 (defun cm/agent-link-test--code (result)
   "Return the error code of RESULT, or nil when it is no error."
@@ -85,10 +77,10 @@
   (cm/agent-link-test--with
     (let* ((runs 0)
            (_ (add-hook 'cm/agent-link-changed-hook (lambda () (cl-incf runs))))
-           (a (cm/agent-link--add 'conn "s1" "b1" "x"))
-           (a2 (cm/agent-link--add 'conn "s1" "b1" "x"))
-           (b (cm/agent-link--add 'conn "s1" "b2" "x"))
-           (c (cm/agent-link--add 'conn "s2" "b3" "x")))
+           (a (cm/agent-link--add nil "s1" "b1" "x"))
+           (a2 (cm/agent-link--add nil "s1" "b1" "x"))
+           (b (cm/agent-link--add nil "s1" "b2" "x"))
+           (c (cm/agent-link--add nil "s2" "b3" "x")))
       (should (eq a a2))
       (should (equal (cm/agent-link-name a) "x"))
       (should (equal (cm/agent-link-name b) "x:2"))
@@ -103,8 +95,8 @@
 
 (ert-deftest cm/agent-link-dispatch-token-checks ()
   (cm/agent-link-test--with
-    (let ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
-          (gone (cm/agent-link--add 'conn "s1" "b2" "y")))
+    (let ((link (cm/agent-link--add nil "s1" "b1" "x"))
+          (gone (cm/agent-link--add nil "s1" "b2" "y")))
       (cm/agent-link--remove gone)
       (should (equal (cm/agent-link-test--code
                       (cm/agent-link-test--call "link.ping" '((token . "nope"))))
@@ -130,7 +122,7 @@
 
 (ert-deftest cm/agent-link-accept-confirms ()
   (cm/agent-link-test--with
-    (let* ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
+    (let* ((link (cm/agent-link--add nil "s1" "b1" "x"))
            (result (cl-letf (((symbol-function 'cm/agent-link--check) #'ignore))
                      (cm/agent-link-test--call
                       "link.accept" (list (cm/agent-link-test--token link)) "b1"))))
@@ -144,7 +136,7 @@
 
 (ert-deftest cm/agent-link-close-removes ()
   (cm/agent-link-test--with
-    (let* ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
+    (let* ((link (cm/agent-link--add nil "s1" "b1" "x"))
            (token (list (cm/agent-link-test--token link)))
            (messages nil))
       (setq cm/agent-link--current link)
@@ -168,7 +160,7 @@
      "test.plain-error" "Plain error" "Signal a plain error." nil nil
      (lambda (_link _args) (error "Boom")))
     (let ((token (list (cm/agent-link-test--token
-                        (cm/agent-link--add 'conn "s1" "b1" "x")))))
+                        (cm/agent-link--add nil "s1" "b1" "x")))))
       (should (equal (cm/agent-link-test--call "test.app-error" token)
                      '((error (code . "stale_buffer") (message . "x 1")))))
       (let ((result (cm/agent-link-test--call "test.plain-error" token)))
@@ -182,7 +174,7 @@
      "test.strings" "Strings" "Return a list of strings." nil nil
      (lambda (_link _args) (list "a" "b")))
     (let ((token (list (cm/agent-link-test--token
-                        (cm/agent-link--add 'conn "s1" "b1" "x")))))
+                        (cm/agent-link--add nil "s1" "b1" "x")))))
       (should (equal (cm/agent-link-test--code
                       (cm/agent-link-test--call "test.strings" token))
                      "bad_result")))))
@@ -204,7 +196,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
     (let* ((text (cm/agent-link-test--big-text))
            (big `((text . ,text)))
            (token (cm/agent-link-test--token
-                   (cm/agent-link--add 'conn "s1" "b1" "x"))))
+                   (cm/agent-link--add nil "s1" "b1" "x"))))
       (should (= (string-bytes (encode-coding-string (json-serialize big) 'utf-8))
                  300000))
       (cm/agent-link-define-action "test.big" "Big" "Return a big result." nil nil
@@ -232,7 +224,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
 (ert-deftest cm/agent-link-page-unknown ()
   (cm/agent-link-test--with
     (let ((token (cm/agent-link-test--token
-                  (cm/agent-link--add 'conn "s1" "b1" "x"))))
+                  (cm/agent-link--add nil "s1" "b1" "x"))))
       (should (equal (cm/agent-link-test--code
                       (cm/agent-link-test--call
                        "page" `(,token (id . "nope") (index . 0))))
@@ -246,7 +238,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
            (pieces (list (substring bytes 0 2) (substring bytes 2 17)
                          (substring bytes 17)))
            (token (cm/agent-link-test--token
-                   (cm/agent-link--add 'conn "s1" "b1" "x")))
+                   (cm/agent-link--add nil "s1" "b1" "x")))
            (received nil))
       (cm/agent-link-define-action "test.echo" "Echo" "Keep the arguments." nil nil
                                    (lambda (_link args) (setq received args)
@@ -274,7 +266,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   (cm/agent-link-test--with
     (let* ((now 1000.0)
            (token (cm/agent-link-test--token
-                   (cm/agent-link--add 'conn "s1" "b1" "x")))
+                   (cm/agent-link--add nil "s1" "b1" "x")))
            (big `((text . ,(make-string 140000 ?a))))
            (page-id nil))
       (cm/agent-link-define-action "test.big" "Big" "Return a big result." nil nil
@@ -308,8 +300,8 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
     (cm/agent-link-define-action "test.echo" "Echo" "Answer ok." nil nil
                                  (lambda (_link _args) '((ok . t))))
     (let* ((runs 0)
-           (link (cm/agent-link--add 'conn "s1" "b1" "x"))
-           (idle (cm/agent-link--add 'conn "s1" "b2" "y")))
+           (link (cm/agent-link--add nil "s1" "b1" "x"))
+           (idle (cm/agent-link--add nil "s1" "b2" "y")))
       (setf (cm/agent-link-state link) 'retrying
             (cm/agent-link-failures link) 3
             (cm/agent-link-reason link) "server unreachable"
@@ -328,8 +320,8 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
     (cm/agent-link-define-action
      "test.app-error" "App error" "Signal an application error." nil nil
      (lambda (_link _args) (cm/agent-link-error "stale_buffer" "Stale")))
-    (let ((link (cm/agent-link--add 'conn "s1" "b1" "x"))
-          (other (cm/agent-link--add 'conn "s1" "b2" "y")))
+    (let ((link (cm/agent-link--add nil "s1" "b1" "x"))
+          (other (cm/agent-link--add nil "s1" "b2" "y")))
       (setf (cm/agent-link-state link) 'retrying
             (cm/agent-link-failures link) 2
             (cm/agent-link-state other) 'retrying)
@@ -347,51 +339,88 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
                      "wrong_block"))
       (should (eq (cm/agent-link-state other) 'retrying)))))
 
-(ert-deftest cm/agent-link-install-replaces-emacs-actions ()
+(ert-deftest cm/agent-link-install-defines-actions ()
+  "Installing labels this Emacs and defines every action of the registry."
   (cm/agent-link-test--with
     (let ((rexel-client-label nil)
-          (rexel-client-actions '((:name "other" :title "Other")
-                                  (:name "emacs.stale" :title "Stale")))
-          (updates 0))
-      (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () nil))
-                ((symbol-function 'rexel-client-actions-update)
-                 (lambda () (cl-incf updates))))
-        (should-not (cm/agent-link-install))
-        (should-not rexel-client-label)
-        (should (= updates 0)))
-      (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () t))
-                ((symbol-function 'rexel-client-actions-update)
-                 (lambda () (cl-incf updates))))
-        (should (cm/agent-link-install))
-        (should (eq rexel-client-label #'cm/agent-link-label))
-        (should (= updates 1))
-        (let ((names (mapcar (lambda (spec) (plist-get spec :name))
-                             rexel-client-actions)))
-          (should (equal (car names) "other"))
-          (should-not (member "emacs.stale" names))
-          (should (member "emacs.link.ping" names)))
-        (let ((ping (seq-find (lambda (spec)
-                                (equal (plist-get spec :name) "emacs.link.ping"))
-                              rexel-client-actions)))
-          (should (equal (alist-get 'required (plist-get ping :args)) ["token"]))
-          (should (json-serialize (plist-get ping :args)))
-          (should (equal (cm/agent-link-test--code
-                          (funcall (plist-get ping :function)
-                                   '((token . "nope")) '((block_id . nil))))
-                         "no_link")))))))
+          (defined nil))
+      (cl-letf (((symbol-function 'rexel-define-action)
+                 (lambda (name function &rest properties)
+                   (push (cons name (cons function properties)) defined))))
+        (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () nil)))
+          (should-not (cm/agent-link-install))
+          (should-not rexel-client-label)
+          (should-not defined))
+        (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () t)))
+          (should (cm/agent-link-install))))
+      (should (equal rexel-client-label (cm/agent-link-label)))
+      (should (equal (mapcar #'car (reverse defined))
+                     (mapcar (lambda (action) (plist-get action :name))
+                             cm/agent-link--actions)))
+      (pcase-let ((`(,function . ,properties)
+                   (alist-get "emacs.link.ping" defined nil nil #'equal)))
+        (should (equal (plist-get properties :title) "Check a link"))
+        (should (plist-get properties :description))
+        (should (equal (alist-get 'required (plist-get properties :args)) ["token"]))
+        (should (json-serialize (plist-get properties :args)))
+        (should (equal (cm/agent-link-test--code
+                        (funcall function '((token . "nope")) '((block_id . nil))))
+                       "no_link"))))))
+
+(ert-deftest cm/agent-link-available-needs-define-action ()
+  "Links need `rexel-define-action', which came with rexel 0.8.0."
+  (cl-letf (((symbol-function 'featurep) (lambda (&rest _) t))
+            ((symbol-function 'cm/agent-link-supported-p) (lambda () t)))
+    (cl-letf (((symbol-function 'rexel-define-action) nil))
+      (should-not (cm/agent-link-available-p)))
+    (cl-letf (((symbol-function 'rexel-define-action) #'ignore))
+      (should (cm/agent-link-available-p))
+      (cl-letf (((symbol-function 'cm/agent-link-supported-p) (lambda () nil)))
+        (should-not (cm/agent-link-available-p))))))
+
+(ert-deftest cm/agent-link-supported-on-windows-once-switched-on ()
+  "Windows has links only with `cm/windows-agent-links'; other systems always."
+  (let ((system-type 'windows-nt))
+    (dlet ((cm/windows-agent-links nil))
+      (should-not (cm/agent-link-supported-p)))
+    (dlet ((cm/windows-agent-links t))
+      (should (cm/agent-link-supported-p))))
+  (let ((system-type 'gnu/linux))
+    (dlet ((cm/windows-agent-links nil))
+      (should (cm/agent-link-supported-p)))))
+
+(ert-deftest cm/agent-link-connected-p-asks-rexel ()
+  "The local server is the host nil, which is no different from a label."
+  (cl-letf (((symbol-function 'rexel-connected-hosts) (lambda () '("laptop"))))
+    (should (eq (cm/agent-link--connected-p "laptop") t))
+    (should-not (cm/agent-link--connected-p nil))
+    (should-not (cm/agent-link--connected-p "desktop")))
+  (cl-letf (((symbol-function 'rexel-connected-hosts) (lambda () '(nil))))
+    (should (eq (cm/agent-link--connected-p nil) t))))
+
+(ert-deftest cm/agent-link-block-location-needs-a-server ()
+  "A block whose connection closed is no block of this machine's server.
+`rexel-host' returns nil for both."
+  (cl-letf (((symbol-function 'rexel-block-id) (lambda (&optional _b) "b1"))
+            ((symbol-function 'rexel-session-id) (lambda (&optional _b) "s1"))
+            ((symbol-function 'rexel-host) (lambda (&optional _b) nil)))
+    (cl-letf (((symbol-function 'rexel-attached-p)
+               (lambda (host sid) (and (null host) (equal sid "s1")))))
+      (should (equal (cm/agent-link--block-location) '(nil "s1" "b1"))))
+    (cl-letf (((symbol-function 'rexel-attached-p) #'ignore))
+      (should-not (cm/agent-link--block-location))))
+  (cl-letf (((symbol-function 'rexel-block-id) #'ignore))
+    (should-not (cm/agent-link--block-location))))
 
 ;; --- Health and mode line ---------------------------------------------------
 
 (defun cm/agent-link-test--link (&optional host)
   "Add a link named emacs-again on HOST and return it."
-  (cm/agent-link--add 'test-conn "s1" "b1" "emacs-again")
-  (let ((link (car cm/agent-link--links)))
-    (setf (cm/agent-link-host link) host)
-    link))
+  (cm/agent-link--add host "s1" "b1" "emacs-again"))
 
 (defun cm/agent-link-test--answers (program)
-  "Return a session-request stub answering with PROGRAM, a (RESULT . ERR)."
-  (lambda (_conn _sid method payload callback)
+  "Return a request stub answering with PROGRAM, a (RESULT . ERR)."
+  (lambda (_host method payload callback)
     (should (equal method "block.method"))
     (should (equal (alist-get 'method payload) "program_status"))
     (funcall callback (car program) (cdr program))))
@@ -415,7 +444,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link)))
       (setf (cm/agent-link-failures link) 2 (cm/agent-link-state link) 'retrying)
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
                  (cm/agent-link-test--answers (cons cm/agent-link-test--claude nil))))
         (cm/agent-link--check link))
       (should (eq (cm/agent-link-state link) 'ok))
@@ -426,15 +455,14 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
 
 (ert-deftest cm/agent-link-check-one-program-status-request ()
   (cm/agent-link-test--with
-    (let ((link (cm/agent-link-test--link)) calls)
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+    (let ((link (cm/agent-link-test--link "laptop")) calls)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
                  (lambda (&rest args) (push args calls)
-                   (funcall (nth 4 args) cm/agent-link-test--claude nil))))
+                   (funcall (nth 3 args) cm/agent-link-test--claude nil))))
         (cm/agent-link--check link))
       (should (= (length calls) 1))
-      (pcase-let ((`(,conn ,sid ,method ,payload ,_cb) (car calls)))
-        (should (eq conn 'test-conn))
-        (should (equal sid "s1"))
+      (pcase-let ((`(,host ,method ,payload ,_cb) (car calls)))
+        (should (equal host "laptop"))
         (should (equal method "block.method"))
         (should (equal payload '((session_id . "s1") (block_id . "b1")
                                  (method . "program_status"))))))))
@@ -444,9 +472,9 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
 (ert-deftest cm/agent-link-accept-checks-health ()
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link)) (calls 0))
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
                  (lambda (&rest args) (cl-incf calls)
-                   (funcall (nth 4 args) cm/agent-link-test--claude nil))))
+                   (funcall (nth 3 args) cm/agent-link-test--claude nil))))
         (cm/agent-link-test--call
          "link.accept" (list (cm/agent-link-test--token link)) "b1"))
       (should (= calls 1))
@@ -458,7 +486,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link)) (calls 0))
       (push link cm/agent-link--checking)
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
                  (lambda (&rest _) (cl-incf calls))))
         (cm/agent-link-test--call
          "link.accept" (list (cm/agent-link-test--token link)) "b1"))
@@ -468,14 +496,14 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
 (ert-deftest cm/agent-link-check-idle ()
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link)))
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
                  (cm/agent-link-test--answers '(((records . []))))))
         (cm/agent-link--check link))
       (should (eq (cm/agent-link-state link) 'idle))
       (should (equal (cm/agent-link-reason link) "no agent running"))
       (should-not (cm/agent-link-program link))
       ;; An agent reporting again turns it ok.
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
                  (cm/agent-link-test--answers (cons cm/agent-link-test--claude nil))))
         (cm/agent-link--check link))
       (should (eq (cm/agent-link-state link) 'ok))
@@ -484,7 +512,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
 (ert-deftest cm/agent-link-check-terminal-closed ()
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link)))
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
                  (cm/agent-link-test--answers
                   '(nil . ((code . "not_found") (message . "gone"))))))
         (cm/agent-link--check link))
@@ -492,8 +520,8 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
       (should (equal (cm/agent-link-reason link) "terminal closed"))
       (should (= (cm/agent-link-failures link) 0))
       ;; Another error counts as a failure instead.
-      (let ((other (cm/agent-link--add 'test-conn "s1" "b2" "other")))
-        (cl-letf (((symbol-function 'cm/agent-link--session-request)
+      (let ((other (cm/agent-link--add nil "s1" "b2" "other")))
+        (cl-letf (((symbol-function 'cm/agent-link--request)
                    (cm/agent-link-test--answers
                     '(nil . ((code . "conflict") (message . "not attached"))))))
           (cm/agent-link--check other))
@@ -504,9 +532,9 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   "A gone block and a gone session both read as a closed terminal."
   (cm/agent-link-test--with
     (dolist (code '("not_found" "session_not_found"))
-      (let ((link (cm/agent-link--add 'test-conn "s1" code code))
+      (let ((link (cm/agent-link--add nil "s1" code code))
             (redials 0))
-        (cl-letf (((symbol-function 'cm/agent-link--session-request)
+        (cl-letf (((symbol-function 'cm/agent-link--request)
                    (cm/agent-link-test--answers
                     `(nil . ((code . ,code) (message . "gone")))))
                   ((symbol-function 'cm/agent-link--redial)
@@ -525,7 +553,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
       (setf (cm/agent-link-state link) 'broken
             (cm/agent-link-reason link) "unreachable"
             (cm/agent-link-failures link) 6)
-      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_host) nil))
+      (cl-letf (((symbol-function 'cm/agent-link--connected-p) (lambda (_host) nil))
                 ((symbol-function 'cm/agent-link--redial)
                  (lambda (_host) (cl-incf redials))))
         (cm/agent-link--check link))
@@ -534,12 +562,12 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
       (should (= (- (cm/agent-link-next-check link) cm/agent-link-test--now) 60)))))
 
 (ert-deftest cm/agent-link-redial-is-quiet ()
-  "The redial runs `cm/rexel-connect-hosts' with messages kept out of the echo area."
-  (let (inhibited)
-    (cl-letf (((symbol-function 'cm/rexel-connect-hosts)
-               (lambda () (setq inhibited (list inhibit-message)))))
+  "The redial connects to the link's server, its messages out of the echo area."
+  (let (calls)
+    (cl-letf (((symbol-function 'rexel-connect)
+               (lambda (host &optional _callback) (push (list host inhibit-message) calls))))
       (cm/agent-link--redial "laptop"))
-    (should (equal inhibited '(t)))))
+    (should (equal calls '(("laptop" t))))))
 
 (ert-deftest cm/agent-link-check-program-change-runs-hook ()
   "A new program text runs the changed hook even when the state stays."
@@ -547,7 +575,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
     (let ((link (cm/agent-link-test--link))
           (runs 0))
       (cl-flet ((check (records)
-                  (cl-letf (((symbol-function 'cm/agent-link--session-request)
+                  (cl-letf (((symbol-function 'cm/agent-link--request)
                              (cm/agent-link-test--answers
                               (cons `((records . ,records)) nil))))
                     (cm/agent-link--check link))))
@@ -568,7 +596,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link))
           (redials 0))
-      (cl-letf (((symbol-function 'cm/agent-link--conn-for-host) (lambda (_host) nil))
+      (cl-letf (((symbol-function 'cm/agent-link--connected-p) (lambda (_host) nil))
                 ((symbol-function 'cm/agent-link--redial)
                  (lambda (_host) (cl-incf redials))))
         (dolist (offset '(2 4 8 16 32))
@@ -590,7 +618,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
             (cm/agent-link-reason link) "unreachable"
             (cm/agent-link-failures link) 6
             (cm/agent-link-next-check link) (+ cm/agent-link-test--now 60))
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
+      (cl-letf (((symbol-function 'cm/agent-link--request)
                  (cm/agent-link-test--answers (cons cm/agent-link-test--claude nil))))
         (cm/agent-link--tick)
         (should (eq (cm/agent-link-state link) 'broken))
@@ -603,8 +631,8 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   (cm/agent-link-test--with
     (let ((link (cm/agent-link-test--link))
           callbacks)
-      (cl-letf (((symbol-function 'cm/agent-link--session-request)
-                 (lambda (_conn _sid _method _payload callback) (push callback callbacks))))
+      (cl-letf (((symbol-function 'cm/agent-link--request)
+                 (lambda (_host _method _payload callback) (push callback callbacks))))
         (cm/agent-link--check link)
         (should (memq link cm/agent-link--checking))
         (let ((timeout (seq-find (lambda (timer) (null (nth 1 timer)))
@@ -641,15 +669,15 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
       (should (string-match-p "emacs-again  laptop  pending"
                               (get-text-property 0 'help-echo
                                                  (cm/agent-link--mode-line))))
-      (cm/agent-link--add 'test-conn "s1" "b2" "two")
-      (cm/agent-link--add 'test-conn "s1" "b3" "three")
+      (cm/agent-link--add nil "s1" "b2" "two")
+      (cm/agent-link--add nil "s1" "b3" "three")
       (should (equal (substring-no-properties (cm/agent-link--mode-line))
                      " agents:3")))))
 
 (ert-deftest cm/agent-link-mode-line-face ()
   (cm/agent-link-test--with
     (let ((a (cm/agent-link-test--link))
-          (b (cm/agent-link--add 'test-conn "s1" "b2" "two")))
+          (b (cm/agent-link--add nil "s1" "b2" "two")))
       (cl-flet ((face () (get-text-property 0 'face (cm/agent-link--mode-line))))
         (setf (cm/agent-link-state a) 'ok (cm/agent-link-state b) 'ok)
         (should (eq (face) 'cm/agent-link-ok))
@@ -673,7 +701,7 @@ The JSON has \"é😀\" across each 98304-byte page boundary."
   (cm/agent-link-test--with
     (should-not cm/agent-link--timer)
     (let ((a (cm/agent-link-test--link))
-          (b (cm/agent-link--add 'test-conn "s1" "b2" "two")))
+          (b (cm/agent-link--add nil "s1" "b2" "two")))
       (should cm/agent-link--timer)
       (should (= (length cm/agent-link-test--timers) 1))
       (should (equal (car cm/agent-link-test--timers) '(20 20 cm/agent-link--tick)))

@@ -270,6 +270,17 @@ other ENDPOINT."
                                      '("--autostart=false" "__internal" "dial-stdio"))
                     :connection-type 'pipe :coding 'binary :noquery t))))
 
+;; --- Agent links -------------------------------------------------------------
+
+;; To be filled in on Windows.  rexel 0.8.0 carries agent links on every
+;; system, but nobody has tried them here, so `cm-agent-link.el' offers no
+;; actions while this is nil.  docs/agent-guide/windows.md, "Agent links",
+;; lists what to check; code only Windows needs for them goes here.
+
+(defvar cm/windows-agent-links nil
+  "Non-nil means agent links are offered on Windows.
+To try them in a running Emacs, set this and call `cm/agent-link-install'.")
+
 ;; --- Setup -------------------------------------------------------------------
 
 (defun cm/windows-setup ()

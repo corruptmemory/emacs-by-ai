@@ -126,6 +126,36 @@ this server between the two; nothing looks it up.
 - Windows' `ssh.exe` can print "Permission denied" and never end, so
   `cm/windows--run` gives up after some seconds.
 
+## Agent links
+
+Off, and to be filled in here: rexel 0.8.0 carries them on every system, but
+they have only been tried on Linux (2026-12-17). While `cm/windows-agent-links`
+(`cm-windows.el`) is nil, Emacs offers no actions and the `C-c a` link commands
+say so. To try them in a running Emacs:
+
+```elisp
+(setq cm/windows-agent-links t)
+(cm/agent-link-install)
+```
+
+Then link a block with `C-c a l` and have its agent run `emacs-link list`,
+`emacs-link call context`, a `content` of a large buffer (paged) and an `edit`
+of over 256 KiB (staged). Likely to need work:
+
+- `emacs-link` passes `--args @/tmp/…` to `rex`, a Windows program. Git Bash
+  translates an argument that is a path, perhaps not one behind an `@`. The
+  tests run a stub `rex` in bash, which cannot show this.
+- The token comes from `/dev/urandom`, which Emacs does not have there; the
+  fallback hashes `random`. Decide whether that is good enough.
+- The server's terminals have administrator rights, so an agent in one can
+  have Emacs, which has none, evaluate code. The other way round, `C-c a p`
+  types into an administrator's shell.
+- Which shell runs the connect line: its quoting suits bash and PowerShell.
+
+Code that only Windows needs goes into the "Agent links" section of
+`cm-windows.el`. When links work, set the variable to t there, and correct this
+section, `CLAUDE.md` and [ai-bridge](ai-bridge.md).
+
 ## emacs-send
 
 Works from Git Bash. On Windows a server is an authentication file in
@@ -149,7 +179,6 @@ PATH="$PATH:/c/Program Files/Emacs/emacs-31.1/bin" ./tests/run-tests.sh
 
 | What | Why |
 |---|---|
-| Agent links (`C-c a l`) | They need a rexel with client actions, which 0.8.0 does not have |
 | PDFs inside Emacs | pdf-tools' server needs MSYS2 to build; the package is off |
 | `M-#` | No dictd |
 | Native compilation | The official build has no libgccjit |

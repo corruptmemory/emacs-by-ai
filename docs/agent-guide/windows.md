@@ -156,6 +156,35 @@ Code that only Windows needs goes into the "Agent links" section of
 `cm-windows.el`. When links work, set the variable to t there, and correct this
 section, `CLAUDE.md` and [ai-bridge](ai-bridge.md).
 
+## mise
+
+`global-mise-mode` is off, and to be filled in here, while `cm/windows-mise`
+(`cm-windows.el`) is nil. Without it Emacs still finds what a project's
+`mise.toml` pins, through mise's shims folder on the user's PATH; it does not
+see the file's `[env]` variables. `mise lsp` in `mise.toml` files does not
+depend on the setting.
+
+To try it:
+
+1. Check the clone: `git -C straight/repos/mise.el remote -v` must name our
+   fork and the branch must be `emacs-again`. One cloned before 2026-12-17 is
+   upstream's; delete `straight/repos/mise.el` and `straight/build/mise`, and
+   the next start clones the fork.
+2. Put `(setq cm/windows-mise t)` in `local-settings.el` and start Emacs.
+
+Then check:
+
+- The time opening a file takes. Each one starts four `mise` processes, 34 ms
+  together on the laptop, and Windows starts processes more slowly.
+- mise's global config: the package turns mise's `experimental` setting on
+  there when it is off.
+- That `[env]` variables arrive. Pinned tools will not come before the same
+  tools on the machine's PATH: mise puts them where its shims folder is, which
+  is on the user's PATH, after the machine's ([mise](mise.md), "Limits").
+
+Fixes go on the fork ([mise](mise.md)). When it works, set the variable to t in
+`cm-windows.el` and correct this section.
+
 ## emacs-send
 
 Works from Git Bash. On Windows a server is an authentication file in
@@ -184,6 +213,6 @@ PATH="$PATH:/c/Program Files/Emacs/emacs-31.1/bin" ./tests/run-tests.sh
 | Native compilation | The official build has no libgccjit |
 
 Off until the program is there: spell checking (aspell, hunspell or enchant),
-`eglot-booster` (emacs-lsp-booster), `mise`, the markdown preview (cmark-gfm),
+`eglot-booster` (emacs-lsp-booster), the markdown preview (cmark-gfm),
 and each language server. Fonts fall back from Inter to Segoe UI and from
 JoyPixels to Segoe UI Emoji (`cm/first-font`).

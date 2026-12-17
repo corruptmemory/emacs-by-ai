@@ -62,8 +62,9 @@ bare `"Gemfile"` string would not — and they have no extension for a generic
 rule to steal. A manual block would be dead config.
 
 **Ruby toolchain is mise** (not rbenv/chruby), and the environment is handled by
-the **`mise` Emacs package** (`eki3z/mise.el`; `global-mise-mode`, wired in the
-PATH/exec-path area of `init.el` — see the `;;;; mise` block there). It is
+the **`mise` Emacs package** (`global-mise-mode`; our fork of `eki3z/mise.el`,
+see [mise](mise.md)), wired in the PATH/exec-path area of `init.el` — see the
+`;;;; mise` block there. It is
 envrc-style: it runs `mise env` per directory and sets **buffer-local**
 `exec-path`/`process-environment`, so eglot starts `ruby-lsp` under **that
 project's** Ruby — correct regardless of how Emacs was launched (shell *or*

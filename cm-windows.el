@@ -281,6 +281,17 @@ other ENDPOINT."
   "Non-nil means agent links are offered on Windows.
 To try them in a running Emacs, set this and call `cm/agent-link-install'.")
 
+;; --- mise --------------------------------------------------------------------
+
+;; To be filled in on Windows.  init.el turns `global-mise-mode' on wherever it
+;; finds mise, except here while this is nil: nobody has tried it on Windows,
+;; and mise's shims, on the user's PATH, already find the tools a project pins.
+;; docs/agent-guide/windows.md, "mise", lists what to check.
+
+(defvar cm/windows-mise nil
+  "Non-nil means `global-mise-mode' is turned on on Windows.
+init.el reads it at startup, so set it in local-settings.el.")
+
 ;; --- Setup -------------------------------------------------------------------
 
 (defun cm/windows-setup ()

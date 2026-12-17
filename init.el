@@ -264,9 +264,14 @@ files in `server-auth-dir' take their place."
 ;; env, which is what lets eglot start the right server binary.  Enabled at
 ;; `after-init' so the manual PATH block above is part of the base environment
 ;; mise layers onto.  Needs the `mise' CLI (>= 2025.7.1) on PATH; without it
-;; the mode would complain in every buffer, so it stays off.
+;; the mode would complain in every buffer, so it stays off.  Off on Windows
+;; until `cm/windows-mise' is on.  From our fork, whose branch adds two fixes
+;; upstream has not merged.  See docs/agent-guide/mise.md.
 (use-package mise
-  :if (executable-find "mise")
+  :straight (:host github :repo "corruptmemory/mise.el" :branch "emacs-again")
+  :if (and (executable-find "mise")
+           (or (not (eq system-type 'windows-nt))
+               (bound-and-true-p cm/windows-mise)))
   :hook (after-init . global-mise-mode))
 
 ;;;; Theme load path.
@@ -2457,7 +2462,28 @@ With prefix argument REFRESH, rebuild completion cache first."
 ;; yaml-ts-mode is built-in; yaml-language-server is eglot's default.
 
 ;;;; TOML.
-;; toml-ts-mode is built-in; no LSP needed.
+;; toml-ts-mode is built-in; no LSP needed, except in mise's own config files,
+;; where `mise lsp' checks keys, tool names and tasks.  The server entry is
+;; buffer-local: eglot's own for TOML is tombi, which other files keep.
+
+(defconst cm/mise-config-regexp
+  (rx "/" (or (seq (? ".") "mise" (* "." (+ (not (any "./")))) ".toml")
+              (seq (? ".") "mise/config" (* "." (+ (not (any "./")))) ".toml")
+              (seq (? ".") "mise/conf.d/" (+ (not (any "/"))) ".toml"))
+      eos)
+  "Regexp matching the absolute names of mise's config files.")
+
+(defun cm/mise-maybe-eglot ()
+  "Start eglot with mise's language server if this is a mise config file."
+  (when (and buffer-file-name
+             (string-match-p cm/mise-config-regexp buffer-file-name)
+             (executable-find "mise"))
+    (require 'eglot)
+    (setq-local eglot-server-programs
+                (cons '((toml-ts-mode conf-toml-mode) . ("mise" "lsp"))
+                      eglot-server-programs))
+    (eglot-ensure)))
+(add-hook 'toml-ts-mode-hook #'cm/mise-maybe-eglot)
 
 ;;;; Rust.
 ;; rust-ts-mode is built-in; rust-analyzer is eglot's default.

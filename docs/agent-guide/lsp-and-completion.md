@@ -33,7 +33,7 @@ covers eglot's 0.11.2).
 
 ## Custom LSP Servers
 
-Non-default eglot server entries are configured for: Odin (`ols`), Zig (`zls`), go-templ (`templ lsp`), GLSL (`glslls`), Fish (`fish-lsp`), Haskell (`haskell-language-server-wrapper`), Ruby/Rails (`ruby-lsp` — Shopify's server; see [ruby](ruby.md)), Python (`basedpyright-langserver`; see [python](python.md)), Harper (`harper-ls` — grammar/spell checking for org/markdown/text modes).
+Non-default eglot server entries are configured for: Odin (`ols`), Zig (`zls`), go-templ (`templ lsp`), GLSL (`glslls`), Fish (`fish-lsp`), Haskell (`haskell-language-server-wrapper`), Ruby/Rails (`ruby-lsp` — Shopify's server; see [ruby](ruby.md)), Python (`basedpyright-langserver`; see [python](python.md)), Harper (`harper-ls` — grammar/spell checking for org/markdown/text modes), mise's config files only (`mise lsp`, buffer-local; see [mise](mise.md)).
 
 Jai (`jails`) is wired **behind the project's TAGS index** (2026-11-25). It used to be deliberately unwired: jails is partial and tends to drop code navigation entirely when it breaks, and in an eglot buffer that meant `M-.` had nothing. The fix is to make it unable to cost navigation:
 

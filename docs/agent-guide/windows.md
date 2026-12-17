@@ -80,6 +80,52 @@ the colon for a separator: `less` and `clear` then say `unknown terminal type`.
 Agent notifications use `w32-notification-notify`: one at a time, and Emacs is
 not told of a click.
 
+## Keys
+
+Windows snaps the window with Win+Alt+arrow before a program sees it, and
+`w32-register-hot-key` does not take Alt and Win together. So `keys.ahk`, the
+AutoHotkey script of the `surviving-windows` repo, takes the chord while Emacs
+is in front and sends Alt with F13 to F16, which `cm/windows-set-keys` reads as
+`M-s-<left>`, `<right>`, `<up>` and `<down>`. The `windmove` bindings in
+`init.el` stay shared. Without that script the chord snaps the window.
+
+**Trap:** don't have AutoHotkey send a chord that contains the Windows key, and
+test with Emacs started both before and after it. Emacs has a keyboard hook of
+its own for that key, and Windows asks the newest hook first: in an Emacs
+started after AutoHotkey, as in daily use, the Super is gone
+(`w32-lwindow-modifier` does not help).
+
+## Rex
+
+rexel reaches this machine's Rex server, with two obstacles in its way:
+
+- Rex listens on a named pipe, which Emacs cannot open. `rex __internal
+  dial-stdio` joins its input and output to the server, so a process running it
+  serves as rexel's connection, one per control or terminal connection.
+- surviving-windows starts the server with administrator rights, and it refuses
+  a program without them, as Emacs is. The command then runs through `ssh
+  USER@localhost`, where sshd gives an administrator's login those rights. The
+  laptop reaches this server the same way.
+
+`cm/windows-rex-local-endpoint` (after-until advice on
+`rexel--local-endpoint`) asks for the server's status, directly and then
+through ssh, and remembers what worked. `cm/windows-rex-open` (before-until
+advice on `rexel--open-network`) starts the process. `http://rex` stands for
+this server between the two; nothing looks it up.
+
+- The shells in these terminals have administrator rights, though Emacs has
+  none.
+- ssh must log in without asking: a key without a passphrase, listed in
+  `C:\ProgramData\ssh\administrators_authorized_keys`. The echo area says why
+  when neither way works.
+- Don't use rexel's own advice for Windows, a TCP address with
+  `--allow-anonymous`: with this server, every local program would get an
+  administrator's shell.
+- **Trap:** both functions are rexel internals, and `dial-stdio` is Rex's. After
+  an update of either, check that `M-x rexel-attach` still lists the sessions.
+- Windows' `ssh.exe` can print "Permission denied" and never end, so
+  `cm/windows--run` gives up after some seconds.
+
 ## emacs-send
 
 Works from Git Bash. On Windows a server is an authentication file in
@@ -103,9 +149,7 @@ PATH="$PATH:/c/Program Files/Emacs/emacs-31.1/bin" ./tests/run-tests.sh
 
 | What | Why |
 |---|---|
-| rexel and `C-x p t` to a Rex server on the same machine | The server listens on a named pipe, which Emacs cannot open. rexel can use a TCP address, but `--allow-anonymous` lets every local program in, and with an elevated server that is an administrator's shell. Not enabled |
-| Agent links (`C-c a l`) | They need a rexel connection, and the patches for rexel 0.7.0 |
-| `M-s-<arrow>` | Windows snaps the window with Win+Alt+arrow. `w32-register-hot-key` does not take Alt and Win together |
+| Agent links (`C-c a l`) | They need a rexel with client actions, which 0.8.0 does not have |
 | PDFs inside Emacs | pdf-tools' server needs MSYS2 to build; the package is off |
 | `M-#` | No dictd |
 | Native compilation | The official build has no libgccjit |

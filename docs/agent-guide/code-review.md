@@ -187,7 +187,8 @@ Rex runs shells on its server. rexel streams each terminal block into a
 ghostel buffer, feeding Rex's libghostty stream straight into ghostel's
 engine. One session can therefore be open in Rex Rune and Emacs at the same
 time. rexel finds this machine's server through `rex server status`, and
-other machines' servers through `rex hosts` (see **Other machines** below).
+other machines' servers through `rex hosts` (see **Other machines** below). On
+Windows this machine's server takes another way: see [windows](windows.md#rex).
 
 - **Keys:**
   - `C-x p t` opens this project's session, labelled with the project's name.

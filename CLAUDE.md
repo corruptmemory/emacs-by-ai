@@ -14,7 +14,7 @@ emacs --init-directory=~/.config/emacs/
 ## Key Files
 
 - `early-init.el` — GC tuning (100 MB threshold plus an idle `garbage-collect-maybe`, so GC pauses don't land mid-scroll — see [scrolling](docs/agent-guide/scrolling.md)), UI suppression, native-comp settings, fringe/cursor config
-- `cm-windows.el` — What Windows needs, loaded by `early-init.el` there only: `HOME`, `PATH` with Git for Windows' Unix tools, UTF-8 files, grammars built with Visual C++, notifications (see [windows](docs/agent-guide/windows.md))
+- `cm-windows.el` — What Windows needs, loaded by `early-init.el` there only: `HOME`, `PATH` with Git for Windows' Unix tools, UTF-8 files, grammars built with Visual C++, notifications, Win+Alt+arrow, the way to the local Rex server (see [windows](docs/agent-guide/windows.md))
 - `init.el` — Package management (straight.el + use-package), all packages, keybindings, language configs
 - `cm-agent-link.el`, `cm-agent-actions.el`, `cm-agent-link-ui.el` — Agent links: the link records and health, the actions an agent can call, the commands and views (see [ai-bridge](docs/agent-guide/ai-bridge.md))
 - `scripts/emacs-link` — The agent-side CLI for links (self-installs via `--install`)
@@ -83,7 +83,7 @@ Each subsystem's write-up lives in `docs/agent-guide/`. **Read the guide before 
 | Python: `python-ts-mode`, basedpyright, per-project venvs | [python](docs/agent-guide/python.md) | basedpyright finds only `./.venv`; any other venv goes in `eglot-workspace-configuration` as an absolute `pythonPath` |
 | Odin: `odin-mode` (the mattt-b mainline) | [odin](docs/agent-guide/odin.md) | straight keys a clone by package name, so changing `:repo` needs `rm -rf straight/{repos,build}/<pkg>` on each machine |
 | Major-mode resolution and tree-sitter: grammar auto-install, the Emacs 31 migration, CMake, Org src blocks | [modes-and-tree-sitter](docs/agent-guide/modes-and-tree-sitter.md) | A basename-only filetype (`CMakeLists.txt`) needs its own `auto-mode-alist` entry; a language whose only mode is a ts-mode needs an `org-src-lang-modes` entry |
-| Windows: the two `.emacs.d` links, `cm-windows.el`, Git Bash inside Emacs, ghostel and `emacs-send` there, what cannot work | [windows](docs/agent-guide/windows.md) | Bash's `kill -0` calls every Windows process dead; test for a program with `executable-find` before testing for the system |
+| Windows: the two `.emacs.d` links, `cm-windows.el`, Git Bash inside Emacs, Win+Alt+arrow, the local Rex server, ghostel and `emacs-send` there, what cannot work | [windows](docs/agent-guide/windows.md) | Bash's `kill -0` calls every Windows process dead; test for a program with `executable-find` before testing for the system |
 | Scrolling: the `wheel` / `trackpad` profiles, `cm/mouse-profile` in `local-settings.el` | [scrolling](docs/agent-guide/scrolling.md) | A left swipe arrives as `wheel-right` in the X11 build but `wheel-left` in pgtk, so the flip is `(featurep 'x)`; jumps were GC pauses, not smoothing |
 | Fonts (fontaine, mixed-pitch, heading scale), valign table display, and Olivetti | [fonts-and-olivetti](docs/agent-guide/fonts-and-olivetti.md) | Table faces must be on `mixed-pitch-fixed-pitch-faces`; overriding a theme's face needs a bare `face-spec-set`, not `:custom-face` |
 | Editing: multiple-cursors fake cursors, `C-c '` / `C-c "` table narrowing and code popups | [editing](docs/agent-guide/editing.md) | mc's commands load `multiple-cursors-core`, not the umbrella feature; the `edit-indirect` `use-package` block is load-bearing |

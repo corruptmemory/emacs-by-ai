@@ -5,13 +5,16 @@
 ;; ground it stands on elsewhere: `~' is the user's profile folder, Git for
 ;; Windows' Unix tools are found before Windows' own programs of the same
 ;; name, new files are UTF-8 with LF line ends, and tree-sitter grammars
-;; build with Visual C++ where there is no gcc.
+;; build with Visual C++ where there is no gcc.  It also gives rexel a way to
+;; this machine's Rex server, which listens on a named pipe, and Win+Alt+arrow
+;; back, which Windows keeps for itself.
 ;; See docs/agent-guide/windows.md.
 ;;; Code:
 
 (require 'seq)
 (require 'subr-x)
 
+(declare-function rexel--program "rexel")
 (declare-function treesit--call-process-signal "treesit")
 (declare-function w32-notification-notify "w32fns.c")
 (declare-function w32-notification-close "w32fns.c")
@@ -169,6 +172,104 @@ nothing: Emacs is not told."
          ;; An empty body shows no notification at all.
          :body (if (string-empty-p body) " " (cm/windows--truncate body 255)))))
 
+;; --- Keys --------------------------------------------------------------------
+
+(defconst cm/windows-pane-keys
+  '(("M-<f13>" . "M-s-<left>") ("M-<f14>" . "M-s-<right>")
+    ("M-<f15>" . "M-s-<up>") ("M-<f16>" . "M-s-<down>"))
+  "The keys that arrive for Win+Alt+arrow, with the ones they stand for.
+Windows snaps the window with that chord, so surviving-windows' keys.ahk
+takes it in Emacs and sends these.")
+
+(defun cm/windows-set-keys ()
+  "Read `cm/windows-pane-keys' as the keys they stand for."
+  (pcase-dolist (`(,sent . ,meant) cm/windows-pane-keys)
+    (keymap-set key-translation-map sent meant)))
+
+;; --- Rex ---------------------------------------------------------------------
+
+;; Rex listens on a named pipe here, which Emacs cannot open, and a server
+;; with administrator rights refuses an Emacs without them.  `rex __internal
+;; dial-stdio' joins its input and output to the server, so a process running
+;; it serves rexel as a connection.  Run through ssh to this machine, it has
+;; the administrator rights that sshd gives an administrator's login.
+
+(defconst cm/windows-rex-endpoint "http://rex"
+  "The address that stands for this machine's Rex server in rexel.
+It is never looked up: `cm/windows-rex-open' connects to it.")
+
+(defvar cm/windows--rex-command nil
+  "The command, a list, that last ran a `rex' the server let in, or nil.")
+
+(defun cm/windows--run (command seconds)
+  "Run COMMAND, a list, for at most SECONDS and return (STATUS . OUTPUT).
+STATUS is its exit code, or nil when it did not start or was stopped."
+  (with-temp-buffer
+    (let ((default-directory (expand-file-name "~/"))
+          (deadline (+ (float-time) seconds)))
+      (condition-case err
+          (let ((process (make-process :name "cm-windows-run" :buffer (current-buffer)
+                                       :command command :connection-type 'pipe
+                                       :noquery t :sentinel #'ignore)))
+            (unwind-protect
+                (progn
+                  (while (and (process-live-p process) (< (float-time) deadline))
+                    (accept-process-output process 0.05 nil t))
+                  (while (accept-process-output process 0 nil t))
+                  (cons (and (eq (process-status process) 'exit)
+                             (process-exit-status process))
+                        (string-trim (buffer-string))))
+              (delete-process process)))
+        (file-error (cons nil (error-message-string err)))))))
+
+(defun cm/windows--rex-commands ()
+  "Return the commands that may run a `rex' the server lets in, in order.
+The one that last did comes first."
+  (when-let* ((rex (rexel--program)))
+    (seq-uniq
+     (delq nil (list cm/windows--rex-command
+                     (list rex)
+                     (list "ssh" "-T" "-o" "BatchMode=yes" "-o" "ConnectTimeout=5"
+                           "-o" "LogLevel=ERROR"
+                           (concat (user-login-name) "@localhost") "rex"))))))
+
+(defun cm/windows-rex-local-endpoint ()
+  "Return `cm/windows-rex-endpoint' if this machine's Rex server answers.
+After-until advice for `rexel--local-endpoint', which finds only a server
+that listens on TCP.  A message says why when the server lets no one in."
+  (let* ((failures nil)
+         (command (seq-find
+                   (lambda (command)
+                     (let ((answer (cm/windows--run
+                                    (append command '("--autostart=false" "--timeout" "2s"
+                                                      "server" "status"))
+                                    8)))
+                       (or (eql (car answer) 0)
+                           (progn (push (format "%s: %s" (car command) (cdr answer)) failures)
+                                  nil))))
+                   (cm/windows--rex-commands))))
+    ;; Without an answer the last command stays, for rexel to redial a server
+    ;; that is starting again.
+    (if command
+        (progn (setq cm/windows--rex-command command)
+               cm/windows-rex-endpoint)
+      (when failures
+        (message "No way to this machine's Rex server.  %s"
+                 (string-join (nreverse failures) "; ")))
+      nil)))
+
+(defun cm/windows-rex-open (endpoint)
+  "Return a process connected to this machine's Rex server, if ENDPOINT is it.
+Before-until advice for `rexel--open-network', which connects to every
+other ENDPOINT."
+  (when (equal endpoint cm/windows-rex-endpoint)
+    (let ((default-directory (expand-file-name "~/")))
+      (make-process :name "rexel rex" :buffer nil
+                    :command (append (or cm/windows--rex-command
+                                         (error "This machine's Rex server was not found"))
+                                     '("--autostart=false" "__internal" "dial-stdio"))
+                    :connection-type 'pipe :coding 'binary :noquery t))))
+
 ;; --- Setup -------------------------------------------------------------------
 
 (defun cm/windows-setup ()
@@ -185,12 +286,16 @@ nothing: Emacs is not told."
   ;; screen Emacs looks at, not always the window's.
   (push '(width . (text-pixels . 1540)) default-frame-alist)
   (push '(height . (text-pixels . 1152)) default-frame-alist)
+  (cm/windows-set-keys)
   ;; Hand a program's output over as it comes, not after a 50 ms wait, and
   ;; give it a larger pipe than 4 KB.
   (setq w32-pipe-read-delay 0
         w32-pipe-buffer-size (* 64 1024))
   (with-eval-after-load 'treesit
-    (advice-add 'treesit--build-grammar :around #'cm/windows-build-grammar)))
+    (advice-add 'treesit--build-grammar :around #'cm/windows-build-grammar))
+  (with-eval-after-load 'rexel
+    (advice-add 'rexel--local-endpoint :after-until #'cm/windows-rex-local-endpoint)
+    (advice-add 'rexel--open-network :before-until #'cm/windows-rex-open)))
 
 (provide 'cm-windows)
 ;;; cm-windows.el ends here

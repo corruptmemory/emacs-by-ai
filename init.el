@@ -2080,17 +2080,21 @@ if one isn't already set there."
   ;; same capability probe the new mechanism performs — does the grammar
   ;; accept the query in question — via the long-stable public
   ;; `treesit-query-compile'.  Probed against `templ' (not `go'): that's the
-  ;; actual :language these two font-lock rules run under.
+  ;; actual :language these two font-lock rules run under.  On a new machine
+  ;; the grammar isn't there yet at load time; the one installed later is
+  ;; current and has both nodes.
   (unless (fboundp 'go-ts-mode--iota-query-supported-p)
     (defun go-ts-mode--iota-query-supported-p ()
-      (ignore-errors
-        (treesit-query-compile 'templ '((iota) @font-lock-constant-face) t))))
+      (or (not (treesit-language-available-p 'templ))
+          (ignore-errors
+            (treesit-query-compile 'templ '((iota) @font-lock-constant-face) t)))))
   (unless (fboundp 'go-ts-mode--method-elem-supported-p)
     (defun go-ts-mode--method-elem-supported-p ()
-      (ignore-errors
-        (treesit-query-compile
-         'templ '((method_elem name: (field_identifier) @font-lock-function-name-face))
-         t))))
+      (or (not (treesit-language-available-p 'templ))
+          (ignore-errors
+            (treesit-query-compile
+             'templ '((method_elem name: (field_identifier) @font-lock-function-name-face))
+             t)))))
   ;; Emacs 31 also turned two js.el internals from precomputed *variables*
   ;; into on-demand *functions* of the same name (`js--treesit-indent-rules',
   ;; `js--treesit-font-lock-settings' — both now `(defun ... () ...)').
@@ -2126,8 +2130,10 @@ if one isn't already set there."
   ;; before `treesit-major-mode-setup' and already creates this exact
   ;; parser two lines later (`treesit-parser-create' is idempotent per
   ;; buffer+language, so calling it a line earlier here is harmless).
+  ;; The grammar comes first: this runs before the mode's own install of it.
   (advice-add 'templ-ts--setup :before
               (lambda ()
+                (treesit-ensure-installed 'templ)
                 (setq-local treesit-primary-parser (treesit-parser-create 'templ)))))
 
 ;;;; GLSL.
@@ -2637,8 +2643,12 @@ narrow with truncation save.  Otherwise → error."
 ;; The package self-registers its `.scala'/`.sc'/`.sbt' auto-mode entries, and
 ;; its grammar is fetched on demand (`treesit-auto-install-grammar'); the `scala'
 ;; source lives in the supplement in the tree-sitter block above (no built-in
-;; mode owns it).  No LSP — metals is too painful.
-(use-package scala-ts-mode)
+;; mode owns it).  Unlike the built-in modes, this one only warns when the
+;; grammar is missing, so ask for it first.  No LSP — metals is too painful.
+(use-package scala-ts-mode
+  :config
+  (advice-add 'scala-ts-mode :before
+              (lambda (&rest _) (treesit-ensure-installed 'scala))))
 
 ;;;; Haskell.
 (use-package haskell-mode)

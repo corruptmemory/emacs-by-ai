@@ -10,7 +10,8 @@ machine). Since the Emacs 31 move, grammars **auto-install on demand**:
 missing silently clones + compiles it from the source in
 `treesit-language-source-alist` (which the built-in ts-modes self-register, plus
 our small bash/scala/templ supplement — see the tree-sitter block in `init.el`).
-A fresh machine mostly self-heals just by opening files. To force a bulk rebuild
+A fresh machine mostly self-heals just by opening files. On Windows the
+libraries are `.dll` files built with Visual C++ (see [windows](windows.md)). To force a bulk rebuild
 (e.g. after a tree-sitter ABI bump):
 
 ```bash
@@ -68,6 +69,15 @@ the ledger's status boxes as remaining items are resolved. Resolved so far
   `templ-ts-mode` `use-package` block (`init.el`, right after the eglot
   block's language configs) — full root-cause writeup and verification
   transcript in `docs/emacs-31-migration.md` §3.12.
+
+  **First use on a new machine.** The shimmed predicates run when the package
+  loads, before there is a `templ` grammar to ask. They answer yes then: the
+  grammar installed later has both nodes, and a no would pick the old rule names
+  for the whole session (`treesit-font-lock-rules-mismatch`).
+- **`templ-ts-mode` and `scala-ts-mode` do not install their grammar on 31.** The
+  built-in modes ask for theirs; scala-ts-mode only warns, and our primary-parser
+  shim for templ runs before the mode's own installation. Both get a
+  `treesit-ensure-installed` in `:before` advice.
 
 ## CMake
 

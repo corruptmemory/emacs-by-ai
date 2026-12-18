@@ -269,8 +269,11 @@ error-package guarantee.
     (cm/ai-apply-edit TARGET BASE-TICK '(:kind full :text "NEW WHOLE-BUFFER TEXT") REVIEW)
 
 For a dirty buffer, or when Jim should review; a saved, clean file can be
-edited on disk. Emacs applies the new text minimally with
-`replace-region-contents`, keeping point and undo. A `BASE-TICK` mismatch
+edited on disk. Emacs replaces only the stretch that differs, so point and
+undo are kept. Inside that stretch it compares the texts for at most
+`cm/ai--replace-max-secs` (1) with `replace-region-contents`, then replaces the
+stretch whole: without a limit, 580 KB of new text over three lines froze Emacs
+for good (2026-12-17). A `BASE-TICK` mismatch
 returns `(:code stale-buffer)`: re-read and retry. A missing or non-string
 `:text` returns `(:code invalid-edit-spec)`. Edits of at most
 `cm/ai-apply-auto-max-hunks` (1) hunk and `cm/ai-apply-auto-max-lines` (8)

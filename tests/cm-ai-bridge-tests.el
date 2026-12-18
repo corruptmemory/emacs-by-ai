@@ -300,6 +300,38 @@ symbol.  Batch Emacs cannot make frames, so these stand in for them."
       (should (equal (buffer-substring-no-properties (point-min) (point-max))
                      "hello\n")))))
 
+;;; Replacing a buffer's contents
+
+(ert-deftest cm/ai-replace-contents-results ()
+  "Every kind of change gives the new text."
+  (dolist (pair '(("" . "") ("" . "new\n") ("old\n" . "") ("same\n" . "same\n")
+                  ("a\nb\nc\n" . "a\nB\nc\n") ("a\n" . "a\nb\n") ("a\nb\n" . "b\n")
+                  ("aaaa" . "aa") ("aa" . "aaaa") ("é❯\n" . "é🤦❯\n") ("abc" . "xyz")))
+    (with-temp-buffer
+      (insert (car pair))
+      (cm/ai--replace-contents (current-buffer) (cdr pair))
+      (should (equal (buffer-string) (cdr pair))))))
+
+(ert-deftest cm/ai-replace-contents-compares-only-the-change ()
+  "Only the changed stretch is compared, for a limited time.
+Comparing all of a large buffer takes seconds, and with little in common
+between the texts it does not end."
+  (let ((compare (symbol-function 'replace-region-contents))
+        (lines (mapconcat #'number-to-string (number-sequence 1 2000) "\n"))
+        calls)
+    (cl-letf (((symbol-function 'replace-region-contents)
+               (lambda (beg end source &optional max-secs &rest more)
+                 (push (list (- end beg) (length source) max-secs) calls)
+                 (apply compare beg end source max-secs more))))
+      (with-temp-buffer
+        (insert lines)
+        (goto-char (point-min))
+        (search-forward "\n1500")
+        (cm/ai--replace-contents (current-buffer)
+                                 (string-replace "\n1000\n" "\n1000 é\n" lines))
+        (should (looking-back "\n1500" (pos-bol 0)))
+        (should (equal calls (list (list 0 2 cm/ai--replace-max-secs))))))))
+
 (ert-deftest cm/ai-edit-apply-refuses-stale ()
   (with-temp-buffer
     (insert "orig\n") (rename-buffer "cm-ai-rev2" t)

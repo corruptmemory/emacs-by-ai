@@ -339,13 +339,29 @@ The current line is marked with an arrow."
     'auto)
    (t 'review)))
 
+(defconst cm/ai--replace-max-secs 1
+  "Seconds `cm/ai--replace-contents' may spend comparing texts.")
+
+(defun cm/ai--common-prefix-length (a b)
+  "Return how many characters the strings A and B have in common at the start."
+  (let ((difference (compare-strings a nil nil b nil nil)))
+    (if (eq difference t) (length a) (1- (abs difference)))))
+
 (defun cm/ai--replace-contents (buf text)
-  "Minimally replace BUF's contents with TEXT (preserves point/markers/undo).
-Uses `replace-region-contents' (preferred over the now-31.1-obsolete
-`replace-buffer-contents') — same non-destructive-replacement contract,
-no byte-compile deprecation warning."
+  "Replace BUF's contents with TEXT, changing only the stretch that differs.
+Point and markers outside that stretch keep their place, and so do those
+inside it, unless comparing it takes longer than
+`cm/ai--replace-max-secs': then it is replaced as a whole."
   (with-current-buffer buf
-    (replace-region-contents (point-min) (point-max) text)))
+    ;; `replace-region-contents' takes seconds to compare a large buffer even
+    ;; when one line differs, and does not end when most of it does.
+    (let* ((old (buffer-substring-no-properties (point-min) (point-max)))
+           (head (cm/ai--common-prefix-length old text))
+           (tail (min (cm/ai--common-prefix-length (reverse old) (reverse text))
+                      (- (min (length old) (length text)) head))))
+      (replace-region-contents (+ (point-min) head) (- (point-max) tail)
+                               (substring text head (- (length text) tail))
+                               cm/ai--replace-max-secs))))
 
 (defun cm/ai-apply-edit (target base-tick edit-spec &optional review)
   "Apply EDIT-SPEC to TARGET buffer under optimistic concurrency (BASE-TICK).

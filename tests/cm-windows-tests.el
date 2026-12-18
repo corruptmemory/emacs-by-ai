@@ -91,6 +91,63 @@ in `asked', the last one first."
   (let ((cm/windows--rex-command '("rex")))
     (should-not (cm/windows-rex-open "http://127.0.0.1:7297"))))
 
+(ert-deftest cm/windows-rex-json-asks-for-the-hosts-again ()
+  "The list of hosts comes the way that this machine's server lets in."
+  (cm/windows-tests--with-rex '(("ssh" 0 . "{\"hosts\":[]}"))
+    (cl-letf (((symbol-function 'rexel--parse-json) #'identity))
+      ;; No way in is known yet.
+      (should-not (cm/windows-rex-json "hosts" "list" "--json"))
+      (setq cm/windows--rex-command '("ssh" "me@localhost" "rex"))
+      (should (equal (cm/windows-rex-json "hosts" "list" "--json") "{\"hosts\":[]}"))
+      ;; `cm/windows-rex-local-endpoint' asks for the status itself.
+      (should-not (cm/windows-rex-json "server" "status" "--json"))
+      (should (equal asked '("ssh"))))))
+
+(ert-deftest cm/windows-rex-json-says-why-there-is-no-list ()
+  (cm/windows-tests--with-rex '(("ssh" 4 . "unreachable"))
+    (let (said)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest args) (push (apply #'format format args) said))))
+        (setq cm/windows--rex-command '("ssh"))
+        (should-not (cm/windows-rex-json "hosts" "list" "--json"))
+        (should (string-match-p "unreachable" (car said)))))))
+
+(ert-deftest cm/windows-rex-ssh-servers-have-stand-ins ()
+  "rexel leaves out an ssh:// address here, so an http one stands for it."
+  (require 'url-parse)
+  (let* ((cm/windows--rex-ssh nil)
+         (socket "ssh://me@laptop/run/rex/server.sock")
+         (addresses (list socket "ssh://you@laptop:2222" "https://other" nil socket))
+         (given (car (cm/windows-rex-stand-ins (list addresses)))))
+    (pcase-let ((`(,a ,b ,c ,d ,e) given))
+      (should (string-match-p "\\`http://laptop:[0-9]+\\'" a))
+      (should (string-match-p "\\`http://laptop:[0-9]+\\'" b))
+      (should-not (equal a b))
+      (should (equal (list c d e) (list "https://other" nil a)))
+      (should (equal (cdr (assoc a cm/windows--rex-ssh)) socket))
+      ;; The same address keeps its stand-in: rexel finds a connection by it.
+      (should (equal (cm/windows-rex-stand-ins (list (list socket))) (list (list a)))))))
+
+(ert-deftest cm/windows-rex-open-runs-the-command-for-the-server ()
+  (skip-unless (require 'rexel-ssh nil t))
+  (let ((cm/windows--rex-command '("rex"))
+        (cm/windows--rex-ssh '(("http://laptop:1" . "ssh://me@laptop/run/my rex.sock")
+                               ("http://laptop:2" . "ssh://me@laptop:2222"))))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest plist) (plist-get plist :command))))
+      (should (equal (cm/windows-rex-open cm/windows-rex-endpoint)
+                     '("rex" "--autostart=false" "__internal" "dial-stdio")))
+      (should (equal (cm/windows-rex-open "http://laptop:1")
+                     (append cm/windows--ssh
+                             `("--" "ssh://me@laptop" "rex" "--autostart=false"
+                               "--server" ,(shell-quote-argument "unix:///run/my rex.sock" t)
+                               "__internal" "dial-stdio"))))
+      (should (equal (cm/windows-rex-open "http://laptop:2")
+                     (append cm/windows--ssh
+                             '("--" "ssh://me@laptop:2222" "rex" "--autostart=false"
+                               "__internal" "dial-stdio"))))
+      (should-not (cm/windows-rex-open "http://laptop:3")))))
+
 (ert-deftest cm/windows-run-gives-up-on-a-program-that-hangs ()
   "Windows' ssh can print why it was refused and then never end."
   (let* ((emacs (expand-file-name invocation-name invocation-directory))

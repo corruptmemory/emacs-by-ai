@@ -113,25 +113,46 @@ through ssh, and remembers what worked. `cm/windows-rex-open` (before-until
 advice on `rexel--open-network`) starts the process. `http://rex` stands for
 this server between the two; nothing looks it up.
 
-- The shells in these terminals have administrator rights, though Emacs has
-  none.
+**Other machines' servers**, such as the laptop's, since 2026-12-17:
+
+- rexel's `rex hosts list` is refused like everything else, so
+  `cm/windows-rex-json` (after-until advice on `rexel--rex-json`) asks again
+  the way that worked for this machine.
+- rexel forwards an `ssh://` server's Unix socket, which Emacs cannot open
+  here, so it leaves those servers out. `cm/windows-rex-stand-ins`
+  (filter-args advice on `rexel--endpoints`) gives rexel `http://HOST:N`
+  instead, and `cm/windows-rex-open` runs `ssh DESTINATION rex __internal
+  dial-stdio` for it. No port is opened on this machine: any local program
+  could use one.
+- When a server cannot be reached, *Messages* has the reason, on the line
+  before rexel's.
+- Once a shell there changes directory, its buffer's directory is remote.
+  TRAMP's `ssh` and `scp` methods hang on Windows; `sshx` works, so
+  `tramp-default-method` is that. Type `/sshx:HOST:`, never `/ssh:HOST:`.
+
+Notes on both:
+
+- Emacs on Windows can have 32 processes. Each server and each terminal shown
+  takes one.
+- The shells in this machine's terminals have administrator rights, though
+  Emacs has none.
 - ssh must log in without asking: a key without a passphrase, listed in
   `C:\ProgramData\ssh\administrators_authorized_keys`. The echo area says why
   when neither way works.
 - Don't use rexel's own advice for Windows, a TCP address with
   `--allow-anonymous`: with this server, every local program would get an
   administrator's shell.
-- **Trap:** both functions are rexel internals, and `dial-stdio` is Rex's. After
-  an update of either, check that `M-x rexel-attach` still lists the sessions.
+- **Trap:** the advised functions are rexel internals, and `dial-stdio` is
+  Rex's. After an update of either, check that `M-x rexel-attach` still offers
+  both machines and lists their sessions.
 - Windows' `ssh.exe` can print "Permission denied" and never end, so
   `cm/windows--run` gives up after some seconds.
 
 ## Agent links
 
 On since 2026-12-17: linking, every action, paged reads and staged edits work
-with the local Rex server. Not tried yet: an agent on the other machine
-linked to an Emacs on Windows. `cm/windows-agent-links` (`cm-windows.el`) set
-to nil turns them off.
+with the local Rex server, and a terminal on the laptop can be linked too.
+`cm/windows-agent-links` (`cm-windows.el`) set to nil turns them off.
 
 **Setup, once per machine**, in a Git Bash that may make symbolic links (run
 as administrator, or with Windows' Developer Mode on):

@@ -1210,10 +1210,10 @@ content would always pin it at Popper's 1/6-of-the-frame minimum."
 ;; Emacs connects to all of them once it is idle after starting, as Rex Rune
 ;; does.  Nothing is attached.  A server at an ssh:// address, such as the
 ;; other machine in `rex hosts list', is reached through rexel's own ssh
-;; forward (rexel-ssh.el), which the dial waits for without blocking; rexel
-;; names a server it cannot reach in a message.  A connection with no
-;; session attached is not redialled when it drops: M-x
-;; cm/rexel-connect-hosts connects again.
+;; forward (rexel-ssh.el), on Windows through cm-windows.el, which the dial
+;; waits for without blocking; rexel names a server it cannot reach in a
+;; message.  A connection with no session attached is not redialled when it
+;; drops: M-x cm/rexel-connect-hosts connects again.
 (defvar cm/rexel-connect-at-startup t
   "Non-nil means connect rexel to every Rex server it knows after starting.
 The connections are made once Emacs is idle; see `cm/rexel-connect-hosts'.")

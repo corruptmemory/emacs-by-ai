@@ -30,6 +30,7 @@ Files:
 | `cm-agent-actions.el` | The actions an agent can call |
 | `cm-agent-link-ui.el` | Commands, picker, push and the `*Agent Links*` view |
 | `scripts/emacs-link` | The agent-side CLI (bash, `jq`, `base64`) |
+| `scripts/emacs-link.ps1` | Runs it in Git Bash for PowerShell |
 
 ### Making a link
 
@@ -54,7 +55,8 @@ link, keyed by the agent's block. The block defaults to `$REX_BLOCK`
 A label has only letters, digits, `.`, `_`, `@` and `-` and does not start
 with `.`; `emacs-link` refuses any other (exit 2). `emacs-link --install`
 symlinks the script into `~/.local/bin`; where `emacs-link` is not yet on
-`PATH`, run `~/.config/emacs/scripts/emacs-link --install`.
+`PATH`, run `~/.config/emacs/scripts/emacs-link --install`. On Windows it also
+installs `emacs-link.ps1`, for PowerShell ([windows](windows.md)).
 
 | Subcommand | Does |
 |---|---|
@@ -186,8 +188,8 @@ closed it in favor of another design,
 The adapter functions in `cm-agent-link.el` are the only callers of rexel,
 and they use its public functions alone (rexel's README, "For other
 packages"). Never advise rexel's private functions for links. Without
-0.8.0 the link commands signal a `user-error`; on Windows they do so until
-`cm/windows-agent-links` is on (see [windows](windows.md)).
+0.8.0 the link commands signal a `user-error`; on Windows they do so when
+`cm/windows-agent-links` is nil (see [windows](windows.md)).
 
 - `cm/agent-link-install` sets `rexel-client-label`, with `setopt` so that its
   setter labels the open connections, and defines every action with

@@ -172,7 +172,7 @@
     (cl-letf (((symbol-function 'cm/agent-link-available-p) (lambda () nil))
               ((symbol-function 'cm/agent-link-supported-p) (lambda () nil)))
       (let ((err (should-error (cm/agent-link) :type 'user-error)))
-        (should (string-match-p "windows\\.md" (cadr err)))))))
+        (should (string-match-p "turned off.*cm/windows-agent-links" (cadr err)))))))
 
 (defvar cm/agent-link-ui-test--timers nil
   "Fake timers made by `run-at-time' during a test, each (SECONDS REPEAT FUNCTION).")

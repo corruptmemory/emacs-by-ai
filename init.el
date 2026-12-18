@@ -2935,7 +2935,7 @@ independently without cross-contamination."
 
 ;; The actions and the commands load with rexel, after `cm-agent-link'
 ;; above, whichever of the two loads first.  On a rexel before 0.8.0, and
-;; on Windows until `cm/windows-agent-links' is on, `cm/agent-link-install'
+;; on Windows when `cm/windows-agent-links' is nil, `cm/agent-link-install'
 ;; does nothing and the commands signal a user-error.
 (with-eval-after-load 'rexel
   (when (featurep 'cm-agent-link)

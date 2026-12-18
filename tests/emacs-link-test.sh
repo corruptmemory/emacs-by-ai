@@ -349,5 +349,58 @@ check "argv: accept record keeps token" $("$REALJQ" -e '.token=="sekrit-accept-t
 check "argv: tokens still sent" $("$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.context.1.args" >/dev/null && "$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.page.3.args" >/dev/null && "$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.stage.2.args" >/dev/null && "$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.edit.1.args" >/dev/null && "$REALJQ" -e '.token=="sekrit-accept-token"' "$STUB_DIR/emacs.link.accept.1.args" >/dev/null && "$REALJQ" -e '.token=="tok-emacs-1@h"' "$STUB_DIR/emacs.link.close.1.args" >/dev/null; echo $?)
 done_
 
+# --argv-stdin
+setup; record emacs-1@h
+echo '{}' > "$STUB_DIR/emacs.eval.out"
+LISP="(list 'a \"b \\\\ ❯\" '(@x [0-9]* %PATH% \$HOME))"
+RC=0; printf '%s\0' call --emacs emacs-1@h eval "expr=$LISP" empty= | base64 \
+    | "$LINK" --rex "$STUB" --block "$BLOCK" --state-dir "$STATE" --argv-stdin > "$T/out" 2> "$T/err" || RC=$?
+check "argv-stdin exit" $((RC))
+check "argv-stdin arguments arrive unchanged" $(jq -e --arg l "$LISP" '.expr==$l and .empty==""' "$STUB_DIR/emacs.eval.1.args" >/dev/null; echo $?)
+RC=0; printf '' | "$LINK" --argv-stdin > "$T/out" 2> "$T/err" || RC=$?
+check "argv-stdin without arguments is a usage error" $([[ $RC -eq 2 ]] && has "$T/err" "Usage:"; echo $?)
+done_
+
+# the PowerShell wrapper, on Windows
+if type -P cygpath >/dev/null; then
+    for ps in pwsh powershell; do
+        type -P "$ps" >/dev/null || continue
+        setup; record emacs-1@h
+        echo '{"value":"é❯"}' > "$STUB_DIR/emacs.eval.out"
+        RC=0; "$ps" -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$LINK.ps1")" \
+            --rex "$STUB" --block "$BLOCK" --state-dir "$(cygpath -m "$STATE")" call eval "expr=$LISP" \
+            > "$T/out" 2> "$T/err" || RC=$?
+        check "$ps: exit" $((RC))
+        check "$ps: arguments arrive unchanged" $(jq -e --arg l "$LISP" '.expr==$l' "$STUB_DIR/emacs.eval.1.args" >/dev/null; echo $?)
+        check "$ps: prints the result" $(jq -e '.value=="é❯"' "$T/out" >/dev/null; echo $?)
+        echo '{"error":{"code":"eval_error","message":"boom"}}' > "$STUB_DIR/emacs.eval.out"
+        RC=0; "$ps" -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$LINK.ps1")" \
+            --rex "$STUB" --block "$BLOCK" --state-dir "$(cygpath -m "$STATE")" call eval expr=x \
+            > "$T/out" 2> "$T/err" || RC=$?
+        check "$ps: exit status of an action error" $((RC == 1 ? 0 : 1))
+        check "$ps: error message" $(has "$T/err" "eval_error: boom"; echo $?)
+        done_
+    done
+fi
+
+# --install
+setup
+if HOME="$T" "$LINK" --install > "$T/out" 2> "$T/err"; then
+    check "install links the script" $([[ $(realpath "$T/.local/bin/emacs-link") == "$(realpath "$LINK")" ]]; echo $?)
+    HOME="$T" "$LINK" --install > "$T/out" 2> "$T/err"
+    check "install again says so" $(has "$T/out" "Already installed"; echo $?)
+    if type -P cygpath >/dev/null; then
+        check "install links the PowerShell wrapper" $([[ $(realpath "$T/.local/bin/emacs-link.ps1") == "$(realpath "$LINK.ps1")" ]]; echo $?)
+    else
+        check "install links no PowerShell wrapper" $([[ ! -e $T/.local/bin/emacs-link.ps1 ]]; echo $?)
+    fi
+    rm "$T/.local/bin/emacs-link"; echo mine > "$T/.local/bin/emacs-link"
+    RC=0; HOME="$T" "$LINK" --install > "$T/out" 2> "$T/err" || RC=$?
+    check "install leaves a file that is no link" $([[ $RC -eq 2 && $(cat "$T/.local/bin/emacs-link") == mine ]]; echo $?)
+else
+    echo "emacs-link-test: --install not tested: $(head -n1 "$T/err")"
+fi
+done_
+
 echo "emacs-link-test: $PASSES passed, $FAILS failed"
 [[ $FAILS -eq 0 ]]

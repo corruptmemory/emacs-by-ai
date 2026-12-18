@@ -73,6 +73,26 @@
     (should (string-match-p "\\`[0-9a-f]\\{32\\}\\'" b))
     (should-not (equal a b))))
 
+(ert-deftest cm/agent-link-token-without-urandom ()
+  "Without /dev/urandom, as on Windows, every token has fresh entropy."
+  (let ((readable (symbol-function 'file-readable-p))
+        (random (symbol-function 'random))
+        (seeds 0)
+        tokens)
+    (cl-letf (((symbol-function 'file-readable-p)
+               (lambda (file) (and (not (equal file "/dev/urandom"))
+                                   (funcall readable file))))
+              ((symbol-function 'random)
+               (lambda (&optional limit)
+                 (when (eq limit t) (cl-incf seeds))
+                 (funcall random limit))))
+      (dotimes (_ 50) (push (cm/agent-link--new-token) tokens)))
+    (should (= 50 (length (seq-uniq tokens))))
+    (should (seq-every-p (lambda (token) (string-match-p "\\`[0-9a-f]\\{32\\}\\'" token))
+                         tokens))
+    ;; A seed holds at most 32 bits of the system's entropy; a token is 128.
+    (should (>= seeds (* 50 4)))))
+
 (ert-deftest cm/agent-link-add-reuses-and-names ()
   (cm/agent-link-test--with
     (let* ((runs 0)

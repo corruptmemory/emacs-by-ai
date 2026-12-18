@@ -95,7 +95,7 @@ that typing did not finish."
   (unless (cm/agent-link-available-p)
     (user-error (if (cm/agent-link-supported-p)
                     "Agent links need rexel 0.8.0 or later"
-                  "Agent links are not set up on Windows yet: see docs/agent-guide/windows.md"))))
+                  "Agent links are turned off: see `cm/windows-agent-links'"))))
 
 ;; --- Blocks ------------------------------------------------------------------
 

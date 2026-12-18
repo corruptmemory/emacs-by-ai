@@ -158,7 +158,7 @@ That takes rexel 0.8.0, the first with `rexel-define-action'."
 (defun cm/agent-link--new-token ()
   "Return a fresh random token of 32 lowercase hex characters.
 The bits come from /dev/urandom when it is readable, else from a hash of
-`random', the time and the process ID."
+eight random numbers, each from a new seed of the system's entropy."
   (let ((bytes (and (file-readable-p "/dev/urandom")
                     (ignore-errors
                       (with-temp-buffer
@@ -167,8 +167,9 @@ The bits come from /dev/urandom when it is readable, else from a hash of
                         (buffer-string))))))
     (if (= (length bytes) 16)
         (mapconcat (lambda (byte) (format "%02x" byte)) bytes "")
-      (substring (secure-hash 'sha256 (format "%S %S %S %S" (random t) (random)
-                                              (cm/agent-link--now) (emacs-pid)))
+      (substring (secure-hash 'sha256
+                              (mapconcat (lambda (_) (number-to-string (random t)))
+                                         (make-list 8 nil) " "))
                  0 32))))
 
 ;; --- Adding and removing links -----------------------------------------------

@@ -128,33 +128,35 @@ this server between the two; nothing looks it up.
 
 ## Agent links
 
-Off, and to be filled in here: rexel 0.8.0 carries them on every system, but
-they have only been tried on Linux (2026-12-17). While `cm/windows-agent-links`
-(`cm-windows.el`) is nil, Emacs offers no actions and the `C-c a` link commands
-say so. To try them in a running Emacs:
+On since 2026-12-17: linking, every action, paged reads and staged edits work
+with the local Rex server. Not tried yet: an agent on the other machine
+linked to an Emacs on Windows. `cm/windows-agent-links` (`cm-windows.el`) set
+to nil turns them off.
 
-```elisp
-(setq cm/windows-agent-links t)
-(cm/agent-link-install)
+**Setup, once per machine**, in a Git Bash that may make symbolic links (run
+as administrator, or with Windows' Developer Mode on):
+
+```sh
+~/.emacs.d/scripts/emacs-link --install
 ```
 
-Then link a block with `C-c a l` and have its agent run `emacs-link list`,
-`emacs-link call context`, a `content` of a large buffer (paged) and an `edit`
-of over 256 KiB (staged). Likely to need work:
+It puts two links in `~/.local/bin`: `emacs-link` for Git Bash, and
+`emacs-link.ps1`, which PowerShell runs for the same name. Without the second,
+PowerShell "runs" the file that has no extension: nothing happens and no error
+appears, so the link stays `pending`.
 
-- `emacs-link` passes `--args @/tmp/…` to `rex`, a Windows program. Git Bash
-  translates an argument that is a path, perhaps not one behind an `@`. The
-  tests run a stub `rex` in bash, which cannot show this.
-- The token comes from `/dev/urandom`, which Emacs does not have there; the
-  fallback hashes `random`. Decide whether that is good enough.
-- The server's terminals have administrator rights, so an agent in one can
-  have Emacs, which has none, evaluate code. The other way round, `C-c a p`
-  types into an administrator's shell.
-- Which shell runs the connect line: its quoting suits bash and PowerShell.
-
-Code that only Windows needs goes into the "Agent links" section of
-`cm-windows.el`. When links work, set the variable to t there, and correct this
-section, `CLAUDE.md` and [ai-bridge](ai-bridge.md).
+- `emacs-link.ps1` hands its arguments to Git Bash over stdin, in base64
+  (`--argv-stdin`). Git Bash parses the command line of a Windows program by
+  its own rules: one `'` swallowed every argument after it, and a word that
+  starts with `@` can be read as a file of arguments.
+- A plain `bash` in PowerShell is WSL's, which knows neither this Rex server
+  nor `emacs-link`. The wrapper finds Git Bash through `git --exec-path`.
+- In PowerShell quote `--args '@FILE'`; a bare `@` starts a splat there.
+- Windows' Emacs cannot read `/dev/urandom`. Tokens there are a hash of eight
+  `(random t)` values, each seeded from Windows' own random source.
+- The server's terminals have administrator rights and Emacs has none. An
+  agent that has Emacs evaluate code gains nothing it lacked. `C-c a p` types
+  into an administrator's shell, as typing in the terminal's buffer does.
 
 ## mise
 

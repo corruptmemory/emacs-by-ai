@@ -344,10 +344,12 @@ Return the first one when none is, as on a text terminal."
                   (font-spec :family (cm/first-font "JoyPixels" "Segoe UI Emoji"))
                   nil 'prepend)
 ;; Fontconfig finds a font for the Nerd Font icons programs print in a
-;; terminal; on Windows Emacs has to be told which one has them.
+;; terminal, and for symbols the other fonts lack, such as the ❯ and ⏵ of
+;; Claude Code; on Windows Emacs has to be told which ones have them.
 (when (eq system-type 'windows-nt)
   (dolist (icons '((#xe000 . #xf8ff) (#xf0000 . #xf1af0)))
-    (set-fontset-font t icons (font-spec :family "Symbols Nerd Font Mono"))))
+    (set-fontset-font t icons (font-spec :family "Symbols Nerd Font Mono")))
+  (set-fontset-font t nil (font-spec :family "Segoe UI Symbol") nil 'append))
 
 ;; Startup-race workaround: `fontaine-set-preset' calls `set-face-attribute'
 ;; on `default' (and friends), which cascades face-spec recomputation across

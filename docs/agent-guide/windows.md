@@ -131,31 +131,33 @@ started after AutoHotkey, as in daily use, the Super is gone
 
 ## Rex
 
-**About to change** (2026-12-22): the server is to run without administrator
-rights. The facts, and what to test then, are in the
-[handoff](../plans/2026-12-22-windows-laptop-handoff.md).
+Since 2026-12-23 the server runs without administrator rights on both Windows
+systems, `godlike-windows` and `nomad-windows`:
+surviving-windows' scheduled task `\surviving-windows\RexServer` (run level
+Limited) starts it at sign-in. Before, `RexServerElevated` started it with them.
 
-rexel reaches this machine's Rex server, with two obstacles in its way:
+rexel reaches this machine's Rex server through a command:
 
 - Rex listens on a named pipe, which Emacs cannot open. `rex __internal
   dial-stdio` joins its input and output to the server, so a process running it
   serves as rexel's connection, one per control or terminal connection.
-- surviving-windows starts the server with administrator rights, and it refuses
-  a program without them, as Emacs is. The command then runs through `ssh
-  USER@localhost`, where sshd gives an administrator's login those rights. The
-  laptop reaches this server the same way.
+- A server with administrator rights refused a program without them, as Emacs
+  is. The command then ran through `ssh USER@localhost`, where sshd gives an
+  administrator's login those rights. That way stays as a fallback; it can go
+  once no machine runs an elevated server.
 
 `cm/windows-rex-local-endpoint` (after-until advice on
 `rexel--local-endpoint`) asks for the server's status, directly and then
-through ssh, and remembers what worked. `cm/windows-rex-open` (before-until
+through ssh, and remembers what worked: plain `rex` since the switch. An Emacs
+left open across such a switch keeps the old way until it restarts. `cm/windows-rex-open` (before-until
 advice on `rexel--open-network`) starts the process. `http://rex` stands for
 this server between the two; nothing looks it up.
 
 **Other machines' servers**, such as the laptop's, since 2026-12-17:
 
-- rexel's `rex hosts list` is refused like everything else, so
-  `cm/windows-rex-json` (after-until advice on `rexel--rex-json`) asks again
-  the way that worked for this machine.
+- `cm/windows-rex-json` (after-until advice on `rexel--rex-json`) asks for
+  rexel's `rex hosts list` again the way that worked for this machine, for an
+  elevated server, which refuses rexel's own `rex`.
 - rexel forwards an `ssh://` server's Unix socket, which Emacs cannot open
   here, so it leaves those servers out. `cm/windows-rex-stand-ins`
   (filter-args advice on `rexel--endpoints`) gives rexel `http://HOST:N`
@@ -172,14 +174,14 @@ Notes on both:
 
 - Emacs on Windows can have 32 processes. Each server and each terminal shown
   takes one.
-- The shells in this machine's terminals have administrator rights, though
-  Emacs has none.
+- The shells in the terminals have no administrator rights (Medium), also on
+  `nomad-windows` reached through an elevated ssh login. `sudo COMMAND` works in
+  them, after a consent prompt on the machine's own screen.
 - ssh must log in without asking: a key without a passphrase, listed in
   `C:\ProgramData\ssh\administrators_authorized_keys`. The echo area says why
   when neither way works.
 - Don't use rexel's own advice for Windows, a TCP address with
-  `--allow-anonymous`: with this server, every local program would get an
-  administrator's shell.
+  `--allow-anonymous`: every local program would get a shell.
 - **Trap:** the advised functions are rexel internals, and `dial-stdio` is
   Rex's. After an update of either, check that `M-x rexel-attach` still offers
   both machines and lists their sessions.
@@ -193,7 +195,8 @@ with the local Rex server, and a terminal on the laptop can be linked too.
 `cm/windows-agent-links` (`cm-windows.el`) set to nil turns them off.
 
 **Setup, once per machine**, in a Git Bash that may make symbolic links (run
-as administrator, or with Windows' Developer Mode on):
+as administrator, through `sudo` in a Rex terminal, or with Windows' Developer
+Mode on):
 
 ```sh
 ~/.emacs.d/scripts/emacs-link --install
@@ -213,9 +216,7 @@ appears, so the link stays `pending`.
 - In PowerShell quote `--args '@FILE'`; a bare `@` starts a splat there.
 - Windows' Emacs cannot read `/dev/urandom`. Tokens there are a hash of eight
   `(random t)` values, each seeded from Windows' own random source.
-- The server's terminals have administrator rights and Emacs has none. An
-  agent that has Emacs evaluate code gains nothing it lacked. `C-c a p` types
-  into an administrator's shell, as typing in the terminal's buffer does.
+- Tested after the switch (2026-12-23): linking, `help`, a read and an edit.
 
 ## mise
 

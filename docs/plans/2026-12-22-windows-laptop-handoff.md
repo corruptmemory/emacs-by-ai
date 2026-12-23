@@ -59,6 +59,12 @@ is t in a file of that language.
 
 ## Open: Rex without administrator rights
 
+**Switched on `godlike-windows` and `nomad-windows` by 2026-12-23**, with Rex Server 1.1.0-preview.4.
+Tested on `godlike-windows` that day, with `nomad-windows` reached from it: steps 1 to 6
+and 9 below, and a new `.templ` file there. Not tested: 7 (restarting the server
+would end the open sessions) and 8 (signing out). The guide's "Rex" and "Agent
+links" are corrected.
+
 Reported: Jim approved running the Rex server as the normal user, and the lab
 VM proved it (Rex Server 1.1.0-preview.3). The switch on the laptop waits for
 Jim's go-ahead. To see whether it has happened, look for the scheduled task

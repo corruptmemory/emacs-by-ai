@@ -195,11 +195,12 @@ takes it in Emacs and sends these.")
 
 ;; --- Rex ---------------------------------------------------------------------
 
-;; Rex listens on a named pipe here, which Emacs cannot open, and a server
-;; with administrator rights refuses an Emacs without them.  `rex __internal
+;; Rex listens on a named pipe here, which Emacs cannot open.  `rex __internal
 ;; dial-stdio' joins its input and output to the server, so a process running
-;; it serves rexel as a connection.  Run through ssh to this machine, it has
-;; the administrator rights that sshd gives an administrator's login.
+;; it serves rexel as a connection.  A server with administrator rights, as
+;; both Windows systems ran until 2026-12-23, refuses an Emacs without them; run
+;; through ssh to this machine, the command has the rights that sshd gives an
+;; administrator's login.
 
 (defconst cm/windows-rex-endpoint "http://rex"
   "The address that stands for this machine's Rex server in rexel.

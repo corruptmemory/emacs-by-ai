@@ -2103,8 +2103,12 @@ if one isn't already set there."
               ("C-c t p" . go-test-current-project)))
 
 ;;;; go-templ.
+;; Opening a .templ file loads the package, through its own autoloads.  It
+;; requires eglot and css-mode, which brings in eww and Gnus: loaded at startup
+;; they were a third of the startup time on Windows.
 (use-package templ-ts-mode
   :straight (:host github :repo "danderson/templ-ts-mode")
+  :defer t
   :preface
   ;; Emacs 31 deleted two internal go-ts-mode capability-probe predicates
   ;; (replaced by the public, per-query `treesit-query-with-optional' — see
@@ -2112,8 +2116,8 @@ if one isn't already set there."
   ;; templ-ts-mode.el copies go-ts-mode's Emacs-30-era font-lock rules
   ;; verbatim (its own comment: upstream go-ts-mode only exposes *compiled*
   ;; settings, not the source) and calls both now-void functions directly at
-  ;; LOAD time, inside top-level `defvar's — so `use-package templ-ts-mode'
-  ;; errored at Emacs startup, first on
+  ;; LOAD time, inside top-level `defvar's — so loading it (at startup then)
+  ;; errored, first on
   ;; "go-ts-mode--iota-query-supported-p", and (once that was shimmed) on
   ;; "go-ts-mode--method-elem-supported-p" — `use-package''s :catch caught
   ;; each and moved on rather than aborting init.el, which is why the first
@@ -2149,13 +2153,11 @@ if one isn't already set there."
   ;; would be the third).  Function and variable cells are independent in
   ;; Elisp, so re-establishing a variable binding alongside the existing
   ;; function doesn't shadow anything js-ts-mode itself does by calling
-  ;; these — `require' first since these have no autoload cookie of their
-  ;; own to pull js.el in on demand.
-  (require 'js)
-  (unless (boundp 'js--treesit-indent-rules)
-    (defvar js--treesit-indent-rules (js--treesit-indent-rules)))
-  (unless (boundp 'js--treesit-font-lock-settings)
-    (defvar js--treesit-font-lock-settings (js--treesit-font-lock-settings)))
+  ;; these.  templ-ts-mode.el requires js.el before it reads the first one;
+  ;; the second is set below, once there is a grammar.
+  (with-eval-after-load 'js
+    (unless (boundp 'js--treesit-indent-rules)
+      (defvar js--treesit-indent-rules (js--treesit-indent-rules))))
   :config
   ;; Emacs 31 added a "primary parser" concept for multi-language buffers:
   ;; `treesit-major-mode-setup' now guesses one (`treesit--guess-primary-parser')
@@ -2173,10 +2175,18 @@ if one isn't already set there."
   ;; before `treesit-major-mode-setup' and already creates this exact
   ;; parser two lines later (`treesit-parser-create' is idempotent per
   ;; buffer+language, so calling it a line earlier here is harmless).
-  ;; The grammar comes first: this runs before the mode's own install of it.
+  ;; The grammars come first: this runs before the mode's own install of
+  ;; templ's.  js.el's rules, for <script> blocks, need the other two:
+  ;; without `javascript' the mode stops before it sets up anything, without
+  ;; `jsdoc' before its hooks, so eglot never starts.
   (advice-add 'templ-ts--setup :before
               (lambda ()
-                (treesit-ensure-installed 'templ)
+                (mapc #'treesit-ensure-installed '(javascript jsdoc templ))
+                ;; The function fits its rules to the grammar installed.
+                ;; Without one it guesses, and highlighting then fails.
+                (unless (boundp 'js--treesit-font-lock-settings)
+                  (defvar js--treesit-font-lock-settings
+                    (js--treesit-font-lock-settings)))
                 (setq-local treesit-primary-parser (treesit-parser-create 'templ)))))
 
 ;;;; GLSL.

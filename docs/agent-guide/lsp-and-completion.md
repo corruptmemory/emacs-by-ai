@@ -9,7 +9,9 @@ The running eglot is GNU ELPA's (`emacs-straight/eglot`), not Emacs's. The
 from installing it: consult-eglot and eglot-booster declare eglot as a
 dependency, so straight builds it, along with its jsonrpc, flymake, eldoc,
 external-completion, seq and refactor, and those copies shadow Emacs's. Check
-with `(locate-library "eglot")`.
+with `(locate-library "eglot")`. It loads with the first buffer that wants a
+server, not at startup, so code that runs in any buffer checks
+`(fboundp 'eglot-managed-p)` first.
 
 ELPA's eglot follows Emacs master, so its dependencies can outrun what Emacs 31
 ships. xref is the one that bit: eglot 1.26 requires xref 1.8.0 (for

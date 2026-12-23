@@ -63,6 +63,31 @@ Git's programs write `/c/…` and Emacs writes `c:/…`. Emacs reads `/c/x` as
 `c:/c/x`, so translate where a path crosses: `cygpath -m` in a script,
 `cm/windows-unix-path` in Lisp.
 
+## Startup time
+
+About 1 s on the laptop, against 1.7 s before 2026-12-22 (five starts each,
+alternating, `emacs-init-time`). The same hardware needs less on Linux, because
+looking for a file costs more on Windows: a failed open takes 5 to 12 µs, and
+0.8 µs in WSL on that machine. Some 60 % of Emacs's CPU time at startup was in
+the kernel. It is not the antivirus, whose scanning is off there, nor Emacs
+itself: with an empty configuration its window is up in 0.17 s.
+
+What costs the most is `require` of a built-in library. `load-path` has the
+packages' 95 folders first, Emacs tries five names in each, and that took 6.5 ms
+per library. Two things keep it down:
+
+- `early-init.el` sets `load-path-filter-function` (new in Emacs 31) until
+  startup ends: 2 ms per library. It works for `require`; a plain
+  `(load "NAME")` is not filtered.
+- Packages load when they are used. `templ-ts-mode` loaded at startup and
+  brought in eglot, css-mode, eww and Gnus, 49 files.
+
+To find the next one, put `:around` advice on `require` that logs its feature
+and `load-file-name`, from an `early-init.el` in a folder of its own
+(`--init-directory`) that sets `user-emacs-directory` back and loads the real
+one. `profiler-start` collects no samples on Windows. The JavaScript mode and
+CC Mode still load at startup, for `jai-ts-mode.el`; tramp does for ghostel.
+
 ## Text
 
 New files are UTF-8 with LF line ends (`prefer-coding-system`); Windows' default
@@ -105,6 +130,10 @@ started after AutoHotkey, as in daily use, the Super is gone
 (`w32-lwindow-modifier` does not help).
 
 ## Rex
+
+**About to change** (2026-12-22): the server is to run without administrator
+rights. The facts, and what to test then, are in the
+[handoff](../plans/2026-12-22-windows-laptop-handoff.md).
 
 rexel reaches this machine's Rex server, with two obstacles in its way:
 

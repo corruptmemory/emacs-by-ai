@@ -74,10 +74,21 @@ the ledger's status boxes as remaining items are resolved. Resolved so far
   loads, before there is a `templ` grammar to ask. They answer yes then: the
   grammar installed later has both nodes, and a no would pick the old rule names
   for the whole session (`treesit-font-lock-rules-mismatch`).
+
+  **It loads with the first `.templ` file** (since 2026-12-22), not at startup:
+  it requires eglot and css-mode, a third of the startup time on Windows. So
+  `:preface` must not `require` js; the variable for js.el's indent rules is set
+  `with-eval-after-load 'js`, which comes before templ-ts-mode reads it.
 - **`templ-ts-mode` and `scala-ts-mode` do not install their grammar on 31.** The
   built-in modes ask for theirs; scala-ts-mode only warns, and our primary-parser
   shim for templ runs before the mode's own installation. Both get a
-  `treesit-ensure-installed` in `:before` advice.
+  `treesit-ensure-installed` in `:before` advice. templ's also asks for
+  `javascript` and `jsdoc`, which js.el's rules for `<script>` blocks need.
+  Until 2026-12-22 it did not, and on a machine that had never opened a
+  JavaScript file the mode stopped half-way, with only a "File mode
+  specification error" in *Messages*: no highlighting without `javascript`, no
+  eglot without `jsdoc`. js.el's font-lock rules are computed after that, since
+  they fit themselves to the grammar installed.
 
 ## CMake
 

@@ -13,7 +13,7 @@ emacs --init-directory=~/.config/emacs/
 
 ## Key Files
 
-- `early-init.el` — GC tuning (100 MB threshold plus an idle `garbage-collect-maybe`, so GC pauses don't land mid-scroll — see [scrolling](docs/agent-guide/scrolling.md)), UI suppression, native-comp settings, fringe/cursor config
+- `early-init.el` — GC tuning (100 MB threshold plus an idle `garbage-collect-maybe`, so GC pauses don't land mid-scroll — see [scrolling](docs/agent-guide/scrolling.md)), the `load-path` filter during startup (see [windows](docs/agent-guide/windows.md), "Startup time"), UI suppression, native-comp settings, fringe/cursor config
 - `cm-windows.el` — What Windows needs, loaded by `early-init.el` there only: `HOME`, `PATH` with Git for Windows' Unix tools, UTF-8 files, grammars built with Visual C++, notifications, Win+Alt+arrow, the way to the Rex servers, this machine's and others' (see [windows](docs/agent-guide/windows.md))
 - `init.el` — Package management (straight.el + use-package), all packages, keybindings, language configs
 - `cm-agent-link.el`, `cm-agent-actions.el`, `cm-agent-link-ui.el` — Agent links: the link records and health, the actions an agent can call, the commands and views (see [ai-bridge](docs/agent-guide/ai-bridge.md))

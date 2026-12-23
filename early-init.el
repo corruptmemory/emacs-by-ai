@@ -24,6 +24,12 @@
 ;; Speed up startup by deferring expensive file name handlers.
 (setq file-name-handler-alist nil)
 
+;; Each `require' of a built-in library searches every package's folder first,
+;; five names in each.  During startup Emacs looks in a list of each folder's
+;; files instead.  It reads a folder only once, so this ends with startup: it
+;; would miss a file that a later package build adds.
+(setq load-path-filter-function #'load-path-filter-cache-directory-files)
+
 ;; A GC pause scales with the live heap (about 38 ms here), not with the
 ;; garbage collected, so a high threshold means fewer pauses, not longer
 ;; ones.  Pixel scrolling allocates about 145 KB per touchpad event, so a
@@ -33,7 +39,8 @@
           (lambda ()
             (setq gc-cons-threshold (* 1000 1000 100)
                   gc-cons-percentage 0.1
-                  file-name-handler-alist cm/file-name-handler-alist)
+                  file-name-handler-alist cm/file-name-handler-alist
+                  load-path-filter-function nil)
             (run-with-idle-timer 1 t #'garbage-collect-maybe 10)))
 
 ;; Do not initialise the package manager.

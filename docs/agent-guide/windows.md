@@ -1,7 +1,8 @@
 # Windows
 
 The same checkout runs on Windows (since 2026-12-16, on `godlike-windows`:
-Windows 11, the official Emacs 31.1 build). `early-init.el` loads
+Windows 11, the official Emacs 31.1 build; since 2026-12-22 on the laptop,
+`nomad-windows`, too). `early-init.el` loads
 `cm-windows.el` there and nowhere else, before the rest of the configuration.
 
 Where to put a difference:
@@ -33,7 +34,15 @@ Needed: Git for Windows, and Visual Studio or its Build Tools with C++ for the
 tree-sitter grammars. Start Emacs **without** administrator rights the first
 time; otherwise the packages' clones belong to Administrators, and git refuses
 them afterwards. The first start clones about 95 repositories and looks frozen
-for some minutes.
+for some minutes; on the laptop, one minute with no window and then five of
+cloning.
+
+An agent in a Rex terminal has administrator rights, and what it creates belongs
+to Administrators. It starts Emacs through Explorer, as `RunUser` in
+surviving-windows' `keys.ahk` does.
+
+On the laptop, `local-settings.el` sets `cm/mouse-profile` to `trackpad`
+([scrolling](scrolling.md)).
 
 ## HOME
 
@@ -226,6 +235,11 @@ is no rofi. `./tests/run-tests.sh` needs `emacs` on the `PATH`:
 ```sh
 PATH="$PATH:/c/Program Files/Emacs/emacs-31.1/bin" ./tests/run-tests.sh
 ```
+
+**Trap:** where `SHELL` is Git's `bin\bash.exe`, as in Claude Code's Bash tool,
+put `SHELL=/usr/bin/bash` in front as well. That program only starts
+`usr\bin\bash.exe` and loses a level of backslashes on the way, so two dumb-jump
+tests fail. Emacs itself uses the one in `usr\bin`.
 
 ## What does not work
 

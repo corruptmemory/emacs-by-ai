@@ -27,8 +27,8 @@ New-Item -ItemType SymbolicLink -Path $env:APPDATA\.emacs.d -Target D:\projects\
 New-Item -ItemType SymbolicLink -Path $HOME\.emacs.d -Target D:\projects\emacs-by-ai
 ```
 
-Make symbolic links, not junctions: Emacs does not resolve a junction, and
-every file would have two names.
+Make symbolic links, not junctions: Emacs does not resolve a junction, so
+every file would have two names, and startup would be slower ("Startup time").
 
 Needed: Git for Windows, and Visual Studio or its Build Tools with C++ for the
 tree-sitter grammars. Start Emacs **without** administrator rights the first
@@ -37,9 +37,11 @@ them afterwards. The first start clones about 95 repositories and looks frozen
 for some minutes; on the laptop, one minute with no window and then five of
 cloning.
 
-An agent in a Rex terminal has administrator rights, and what it creates belongs
-to Administrators. It starts Emacs through Explorer, as `RunUser` in
-surviving-windows' `keys.ahk` does.
+An agent in a Rex terminal has no administrator rights since the Rex server
+runs without them, so it cannot make these links, and `emacs-link-test.sh`
+leaves out the four checks of `--install`. From a terminal that does have them,
+start Emacs through Explorer, as `RunUser` in surviving-windows' `keys.ahk`
+does: what Emacs creates would belong to Administrators otherwise.
 
 On the laptop, `local-settings.el` sets `cm/mouse-profile` to `trackpad`
 ([scrolling](scrolling.md)).
@@ -65,28 +67,51 @@ Git's programs write `/c/…` and Emacs writes `c:/…`. Emacs reads `/c/x` as
 
 ## Startup time
 
-About 1 s on the laptop, against 1.7 s before 2026-12-22 (five starts each,
-alternating, `emacs-init-time`). The same hardware needs less on Linux, because
-looking for a file costs more on Windows: a failed open takes 5 to 12 µs, and
-0.8 µs in WSL on that machine. Some 60 % of Emacs's CPU time at startup was in
-the kernel. It is not the antivirus, whose scanning is off there, nor Emacs
-itself: with an empty configuration its window is up in 0.17 s.
+0.74 s on the laptop since 2026-12-24 (`emacs-init-time`, started through
+Explorer), against 1.7 s before 2026-12-22. The same hardware needs less on
+Linux, because looking for a file costs more on Windows: a failed open takes 5
+to 12 µs, and 0.8 µs in WSL on that machine. Some 60 % of Emacs's CPU time at
+startup was in the kernel. It is not the antivirus, whose scanning is off there,
+nor Emacs itself: with an empty configuration its window is up in 0.17 s.
 
 What costs the most is `require` of a built-in library. `load-path` has the
 packages' 95 folders first, Emacs tries five names in each, and that took 6.5 ms
-per library. Two things keep it down:
+per library. Three things keep it down:
 
 - `early-init.el` sets `load-path-filter-function` (new in Emacs 31) until
   startup ends: 2 ms per library. It works for `require`; a plain
   `(load "NAME")` is not filtered.
 - Packages load when they are used. `templ-ts-mode` loaded at startup and
   brought in eglot, css-mode, eww and Gnus, 49 files.
+- `cm/windows-follow-config-link` makes `user-emacs-directory` the checkout's
+  real folder on `D:`, the Dev Drive (ReFS), right after `HOME` is set. Through
+  the `.emacs.d` link on `C:` a missing file costs 14 µs instead of 5, and the
+  Dev Drive gains nothing. 0.89 s became 0.74 s (medians of seven starts each,
+  alternating).
+
+What else was measured on 2026-12-24, with copies of Emacs and of this
+configuration on both drives, four or five starts each in random order:
+
+- A configuration on `C:` alone is as slow as one on `D:` behind the link.
+- Emacs itself on `D:` as well takes 0.1 s more off. Not done: it changes how
+  Emacs is installed, and Emacs is then missing whenever the Dev Drive, a
+  virtual disk that a task attaches at boot, is not there.
+- Native compilation is not what makes Linux start faster. The official build
+  has its own Lisp compiled, but no libgccjit, so packages stay bytecode here;
+  Arch's build compiles them in the background. Without native code for the
+  built-in libraries that startup loads, it was no slower (0.72 s against
+  0.75 s). Jim decided against adding libgccjit (2026-12-24).
+- Not measured: the first start after a boot, and Emacs on Linux.
 
 To find the next one, put `:around` advice on `require` that logs its feature
 and `load-file-name`, from an `early-init.el` in a folder of its own
 (`--init-directory`) that sets `user-emacs-directory` back and loads the real
-one. `profiler-start` collects no samples on Windows. The JavaScript mode and
-CC Mode still load at startup, for `jai-ts-mode.el`; tramp does for ghostel.
+one. `profiler-start` collects no samples on Windows. Time real starts, with a
+window: an `emacs --batch` that ran for about a second dropped to an eighth of
+its speed, probably Windows saving power on a program without a window.
+
+The JavaScript mode and CC Mode still load at startup, for `jai-ts-mode.el`;
+tramp does for ghostel.
 
 ## Text
 

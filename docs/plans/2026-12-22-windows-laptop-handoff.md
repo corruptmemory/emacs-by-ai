@@ -119,15 +119,16 @@ Then run `./tests/run-tests.sh` and correct [windows](../agent-guide/windows.md)
 
 ## Startup time: good enough, and what is left
 
-From 1.7 s to 1.0 s on the laptop; Jim (2026-12-22): "good enough for now". The
-causes and the two changes are in [windows](../agent-guide/windows.md), "Startup
-time". Windows' slower file handling made them worth doing, but both are in the
-shared files, so Linux gets them too. Not measured there, nor run there yet: at
-the first start on each Linux machine, look for warnings and open a `.templ`
-file.
+From 1.7 s to 1.0 s on the laptop; Jim (2026-12-22): "good enough for now". On
+2026-12-24 a third change, for Windows only, took off another 0.15 s: the
+configuration is read from `D:` and not through the link. The causes and the
+changes are in [windows](../agent-guide/windows.md), "Startup time". Windows'
+slower file handling made them worth doing, but the first two are in the shared
+files, so Linux gets them too. Not measured there, nor run there yet: at the
+first start on each Linux machine, look for warnings and open a `.templ` file.
 
-Possible next steps, none of them tried. The costs were measured before the two
-changes, and some will be smaller now:
+Possible next steps; only the last was tried. The other costs were measured
+before the changes, and some will be smaller now:
 
 | Step | Cost at startup |
 |---|---|
@@ -136,7 +137,7 @@ changes, and some will be smaller now:
 | Avoid the query for PuTTY's sessions in the registry (`reg query`), likely tramp's | 20 ms |
 | Set `inhibit-default-init`: Emacs looks for a `default.el` in every folder, unfiltered | 10 ms |
 | Look for fewer programs that are not there (34 calls of `executable-find`, some gone with eww) | 2 ms each |
-| Load packages through `D:\projects\emacs-by-ai` rather than the `.emacs.d` link | a missed folder costs 28 µs instead of 72 µs; touches `cm/windows-set-home` and straight's paths |
+| Install Emacs itself on `D:`, through `surviving-windows` | 0.1 s, measured with a copy on 2026-12-24 |
 
 ## Not checked by a person yet
 

@@ -46,6 +46,14 @@ one, HOME is left alone and a warning says what to link."
 see docs/agent-guide/windows.md"
                  (expand-file-name ".emacs.d" profile) appdata))))))
 
+(defun cm/windows-follow-config-link ()
+  "Make `user-emacs-directory' the configuration's real folder, not a link.
+Windows looks up a file named through the link on the link's drive before it
+gets to the real one, which takes two to three times as long, and startup
+looks up thousands.  Every path made from the folder later is then short, too."
+  (setq user-emacs-directory
+        (file-truename (file-name-as-directory user-emacs-directory))))
+
 (defun cm/windows-leave-program-folder ()
   "Start in the home folder when a shortcut started Emacs in its own.
 The Start menu's shortcut sets Emacs's installation folder as the working
@@ -374,6 +382,7 @@ init.el reads it at startup, so set it in local-settings.el.")
 (defun cm/windows-setup ()
   "Set up this Emacs for Windows; early-init.el calls it."
   (cm/windows-set-home)
+  (cm/windows-follow-config-link)
   (cm/windows-leave-program-folder)
   (cm/windows-set-path)
   ;; New files are UTF-8 with LF line ends, as on the other machines; an

@@ -44,6 +44,17 @@
                                        ([M-f15] . [M-s-up]) ([M-f16] . [M-s-down])))
       (should (equal (lookup-key key-translation-map sent) meant)))))
 
+(ert-deftest cm/windows-follow-config-link-names-the-real-folder ()
+  "Tested on the link Windows brings along: making one takes more rights."
+  (skip-unless (eq system-type 'windows-nt))
+  (let ((link (expand-file-name "../All Users" (getenv "USERPROFILE")))
+        (real (file-name-as-directory (expand-file-name (getenv "ProgramData")))))
+    (should (file-symlink-p link))
+    (dolist (start (list link (file-name-as-directory link) real))
+      (let ((user-emacs-directory start))
+        (cm/windows-follow-config-link)
+        (should (string-equal-ignore-case user-emacs-directory real))))))
+
 ;; Rex: the server is asked through `cm/windows--run', which tests replace.
 
 (defmacro cm/windows-tests--with-rex (answers &rest body)

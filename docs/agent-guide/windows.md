@@ -44,7 +44,8 @@ start Emacs through Explorer, as `RunUser` in surviving-windows' `keys.ahk`
 does: what Emacs creates would belong to Administrators otherwise.
 
 On the laptop, `local-settings.el` sets `cm/mouse-profile` to `trackpad`
-([scrolling](scrolling.md)).
+([scrolling](scrolling.md)), and `cm/font-height` and `cm/fixed-pitch-height` to
+115 and 0.9 ([fonts](fonts-and-olivetti.md)).
 
 ## HOME
 

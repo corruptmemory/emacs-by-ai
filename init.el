@@ -50,6 +50,12 @@
 (defvar cm/mouse-profile 'wheel
   "Scrolling profile for this machine. Expected values: `wheel' or `trackpad'.")
 
+(defvar cm/font-height 140
+  "Height of the default font on this machine, in tenths of a point.")
+
+(defvar cm/fixed-pitch-height 1.0
+  "Height of `fixed-pitch' text on this machine, relative to the default font.")
+
 (let ((local-settings-file (expand-file-name "local-settings.el" user-emacs-directory)))
   (when (file-exists-p local-settings-file)
     (load local-settings-file nil 'nomessage)))
@@ -323,9 +329,9 @@ Return the first one when none is, as on a text terminal."
   (fontaine-presets
    `((regular
       :default-family "TX-02"
-      :default-height 140
+      :default-height ,cm/font-height
       :fixed-pitch-family "TX-02"
-      :fixed-pitch-height 1.0
+      :fixed-pitch-height ,cm/fixed-pitch-height
       :variable-pitch-family ,(cm/first-font "Inter" "Segoe UI")
       :variable-pitch-height 1.0
       :line-spacing 0.1)

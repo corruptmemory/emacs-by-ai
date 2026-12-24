@@ -21,7 +21,7 @@ emacs --init-directory=~/.config/emacs/
 - `jai-ts-mode.el` — Jai major mode (`js-indent-line` indentation, regex font-lock, nested-comment/here-string syntax, defun navigation; tree-sitter intentionally not used — see [jai](docs/agent-guide/jai.md))
 - `themes/` — Custom color themes (Dracula Pro Blade/Pro, Naysayer)
 - `vendor/` — Upstream assets vendored as plain text, refreshed on demand (currently: `github-markdown.css` for the markdown preview)
-- `local-settings.el` — Machine-specific overrides (git-ignored); sets `cm/mouse-profile` etc.
+- `local-settings.el` — Machine-specific overrides (git-ignored); sets `cm/mouse-profile`, `cm/font-height` etc.
 - `scripts/emacs-send` — Shell script for sending files/commands to a running Emacs instance (self-installs via `--install`)
 
 ## Architecture of init.el
